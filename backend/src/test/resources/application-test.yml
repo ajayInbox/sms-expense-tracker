@@ -1,0 +1,10 @@
+app:
+  jwt:
+    secret: test-secret-key-for-integration-tests-minimum-32-bytes
+    access-token-ttl-seconds: 900
+    refresh-token-ttl-seconds: 2592000
+  admin:
+    seed-enabled: true
+    email: admin@financetracker.local
+    password: AdminPass123!
+    full-name: Integration Admin

@@ -1,0 +1,276 @@
+package com.tracker.mvp
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.google.common.truth.Truth.assertThat
+import com.tracker.mvp.data.local.AppDatabase
+import com.tracker.mvp.data.local.DatabaseSeeder
+import com.tracker.mvp.data.local.entity.ExpenseSyncState
+import com.tracker.mvp.data.local.entity.UnparsedSmsStatus
+import com.tracker.mvp.data.local.prefs.StoredSession
+import com.tracker.mvp.data.local.prefs.SyncPreferences
+import com.tracker.mvp.data.local.prefs.TokenStorage
+import com.tracker.mvp.data.remote.ApiService
+import com.tracker.mvp.data.remote.AuthInterceptor
+import com.tracker.mvp.data.repository.CategoryRepository
+import com.tracker.mvp.data.repository.ExpenseRepository
+import com.tracker.mvp.data.repository.RuleRepository
+import com.tracker.mvp.domain.usecase.IngestSmsBatchUseCase
+import com.tracker.mvp.domain.usecase.ReprocessUnparsedWithNewRulesUseCase
+import com.tracker.parser.SmsParserEngine
+import com.tracker.parser.model.RawSms
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import retrofit2.Retrofit
+import retrofit2.converter.kotlinx.serialization.asConverterFactory
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class Phase4SyncAndIngestionTest {
+
+    private lateinit var context: Context
+    private lateinit var db: AppDatabase
+    private lateinit var server: MockWebServer
+    private lateinit var json: Json
+    private lateinit var tokenStorage: TokenStorage
+    private lateinit var syncPreferences: SyncPreferences
+    private lateinit var databaseSeeder: DatabaseSeeder
+    private lateinit var parserEngine: SmsParserEngine
+    private lateinit var ingestUseCase: IngestSmsBatchUseCase
+    private lateinit var reprocessUseCase: ReprocessUnparsedWithNewRulesUseCase
+    private lateinit var apiService: ApiService
+    private lateinit var categoryRepository: CategoryRepository
+    private lateinit var expenseRepository: ExpenseRepository
+    private lateinit var ruleRepository: RuleRepository
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        server = MockWebServer()
+        server.start()
+
+        json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            explicitNulls = true
+        }
+        tokenStorage = TokenStorage(context)
+        tokenStorage.saveSession(
+            StoredSession("access-1", "refresh-1", "user-1", "alice@example.com", "Alice")
+        )
+        syncPreferences = SyncPreferences(context)
+        databaseSeeder = DatabaseSeeder(
+            context = context,
+            categoryDao = db.categoryDao(),
+            merchantRuleDao = db.merchantRuleDao(),
+            parserRuleDao = db.parserRuleDao(),
+            json = json
+        )
+        parserEngine = SmsParserEngine()
+        ingestUseCase = IngestSmsBatchUseCase(
+            databaseSeeder = databaseSeeder,
+            parserRuleDao = db.parserRuleDao(),
+            merchantRuleDao = db.merchantRuleDao(),
+            expenseDao = db.expenseDao(),
+            unparsedSmsDao = db.unparsedSmsDao(),
+            parserEngine = parserEngine
+        )
+        reprocessUseCase = ReprocessUnparsedWithNewRulesUseCase(
+            unparsedSmsDao = db.unparsedSmsDao(),
+            parserRuleDao = db.parserRuleDao(),
+            merchantRuleDao = db.merchantRuleDao(),
+            expenseDao = db.expenseDao(),
+            parserEngine = parserEngine
+        )
+
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor(AuthInterceptor(tokenStorage))
+            .build()
+        apiService = Retrofit.Builder()
+            .baseUrl(server.url("/"))
+            .client(okHttp)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+            .create(ApiService::class.java)
+
+        categoryRepository = CategoryRepository(
+            apiService = apiService,
+            categoryDao = db.categoryDao(),
+            merchantRuleDao = db.merchantRuleDao(),
+            expenseDao = db.expenseDao(),
+            databaseSeeder = databaseSeeder
+        )
+        expenseRepository = ExpenseRepository(
+            apiService = apiService,
+            expenseDao = db.expenseDao(),
+            unparsedSmsDao = db.unparsedSmsDao(),
+            merchantRuleDao = db.merchantRuleDao(),
+            categoryRepository = categoryRepository,
+            syncPreferences = syncPreferences
+        )
+        ruleRepository = RuleRepository(
+            apiService = apiService,
+            parserRuleDao = db.parserRuleDao(),
+            syncPreferences = syncPreferences,
+            databaseSeeder = databaseSeeder,
+            reprocessUnparsedUseCase = reprocessUseCase
+        )
+    }
+
+    @After
+    fun tearDown() {
+        server.shutdown()
+        db.close()
+    }
+
+    @Test
+    fun duplicateLiveAndBackfillSmsWith3SecondDeltaYieldsZeroDuplicateRows() = runTest {
+        val minuteStart = (1_732_630_020_000L / 60_000L) * 60_000L
+        val liveSms = RawSms(
+            sender = "JD-HDFCBK-S",
+            body = "Rs.450.00 debited from A/c XX4821 on 26-11-26 to VPA swiggy@axisbank. Avl Bal Rs.12,400.00",
+            receivedAtMillis = minuteStart + 10_000L
+        )
+        val backfillSms = RawSms(
+            sender = "jd-hdfcbk-s",
+            body = "Rs.450.00 debited   from A/c XX4821 on 26-11-26 to VPA swiggy@axisbank. Avl Bal Rs.12,400.00",
+            receivedAtMillis = minuteStart + 13_000L
+        )
+
+        val liveSummary = ingestUseCase(listOf(liveSms), "SMS_LIVE")
+        val backfillSummary = ingestUseCase(listOf(backfillSms), "SMS_BACKFILL")
+
+        assertThat(liveSummary.draftsCreated).isEqualTo(1)
+        assertThat(backfillSummary.draftsCreated).isEqualTo(0)
+
+        val drafts = db.expenseDao().observeDrafts().first()
+        assertThat(drafts).hasSize(1)
+        assertThat(drafts[0].amountPaise).isEqualTo(45_000L)
+        assertThat(drafts[0].categoryId).isEqualTo("cat_food")
+        assertThat(drafts[0].rawSmsBody).isEqualTo(liveSms.body)
+    }
+
+    @Test
+    fun offlineDraftQueuesPendingCreateAndSyncsCleanlyWithoutRawSmsBody() = runTest {
+        val sms = RawSms(
+            sender = "VM-ICICIB",
+            body = "ICICI Bank Acct XX9012 debited for Rs 540.00 on 26-Nov-26 towards UPI/P2M/431298765432/Swiggy",
+            receivedAtMillis = 1_732_630_020_000L
+        )
+        val summary = ingestUseCase(listOf(sms), "SMS_LIVE")
+        assertThat(summary.draftsCreated).isEqualTo(1)
+        val draftId = summary.createdDrafts.single().id
+
+        assertThat(db.expenseDao().getPendingOutboxCount()).isEqualTo(1)
+
+        // Mock: 1) POST /expenses/batch, 2) GET /categories, 3) GET /merchant-rules, 4) GET /expenses
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"createdIds":["$draftId"],"duplicateIds":[],"errors":[]}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"cat_food","name":"Food & Dining","iconKey":"restaurant","colorHex":"#FF6B6B","isSystem":true,"sortOrder":10}]"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody("""[]""")
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[],"serverTime":"2026-11-26T17:00:00Z","hasMore":false}"""
+            )
+        )
+
+        expenseRepository.syncOutboxAndPull()
+
+        assertThat(db.expenseDao().getPendingOutboxCount()).isEqualTo(0)
+        val stored = db.expenseDao().getById(draftId)!!
+        assertThat(stored.syncState).isEqualTo(ExpenseSyncState.SYNCED)
+        assertThat(stored.rawSmsBody).isEqualTo(sms.body)
+
+        val batchReq = server.takeRequest()
+        assertThat(batchReq.path).isEqualTo("/api/v1/expenses/batch")
+        val uploadedJson = batchReq.body.readUtf8()
+        assertThat(uploadedJson).doesNotContain("rawSmsBody")
+        assertThat(uploadedJson).doesNotContain("Avl Bal")
+        assertThat(uploadedJson).doesNotContain("431298765432")
+    }
+
+    @Test
+    fun pullingNewBackendRuleAutomaticallyConvertsMatchingUnparsedSmsIntoDraft() = runTest {
+        val kotakSms = RawSms(
+            sender = "JD-KOTAKB-S",
+            body = "Money transferred Rs.750.00 via Kotak NetBanking Ref 999888777666",
+            receivedAtMillis = 1_732_630_020_000L
+        )
+        val initialSummary = ingestUseCase(listOf(kotakSms), "SMS_LIVE")
+        assertThat(initialSummary.unparsedCreated).isEqualTo(1)
+        assertThat(db.unparsedSmsDao().observePendingOrReportedCount().first()).isEqualTo(1)
+        assertThat(db.expenseDao().observeDraftCount().first()).isEqualTo(0)
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "latestVersion": 19,
+                  "rules": [
+                    {
+                      "ruleKey": "kotak_netbanking_v1",
+                      "bankName": "KOTAK",
+                      "tier": "BANK_TEMPLATE",
+                      "senderPattern": "(?i).*KOTAK.*",
+                      "bodyPattern": "(?i)money\\s+transferred\\s+(?:rs\\.?|inr|₹)\\s*(?P<amount>[0-9,]+(?:\\.[0-9]{1,2})?)\\s+via\\s+(?P<merchant>[a-z0-9._-]+(?:\\s+[a-z0-9._-]+){0,2})",
+                      "directionDefault": "DEBIT",
+                      "instrumentType": "BANK_ACCOUNT",
+                      "priority": 10,
+                      "version": 19,
+                      "isActive": true
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+
+        val outcome = ruleRepository.syncRulesAndReprocess()
+
+        assertThat(outcome.syncedRulesCount).isEqualTo(1)
+        assertThat(outcome.resolvedUnparsedCount).isEqualTo(1)
+        assertThat(outcome.latestVersion).isEqualTo(19L)
+
+        assertThat(db.unparsedSmsDao().observePendingOrReportedCount().first()).isEqualTo(0)
+        val unparsedRow = db.unparsedSmsDao().getAllForTest().single()
+        assertThat(unparsedRow.status).isEqualTo(UnparsedSmsStatus.RESOLVED_BY_RULE)
+
+        val drafts = db.expenseDao().observeDrafts().first()
+        assertThat(drafts).hasSize(1)
+        assertThat(drafts[0].amountPaise).isEqualTo(75_000L)
+        assertThat(drafts[0].parserRuleKey).isEqualTo("kotak_netbanking_v1")
+        assertThat(drafts[0].syncState).isEqualTo(ExpenseSyncState.PENDING_CREATE)
+    }
+
+    private suspend fun com.tracker.mvp.data.local.dao.UnparsedSmsDao.getAllForTest() =
+        listOfNotNull(
+            db.openHelper.writableDatabase.query("SELECT id FROM unparsed_sms LIMIT 1").use { c ->
+                if (c.moveToFirst()) getById(c.getString(0)) else null
+            }
+        )
+}

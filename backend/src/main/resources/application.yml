@@ -1,0 +1,45 @@
+server:
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: sms-expense-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/sms_expense_tracker}
+    username: ${DB_USER:postgres}
+    password: ${DB_PASS:postgres}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    open-in-view: false
+    show-sql: true
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: true
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:dev-only-change-this-secret-key-at-least-32-bytes-long}
+    access-token-ttl-seconds: ${JWT_ACCESS_TTL_SECONDS:900}
+    refresh-token-ttl-seconds: ${JWT_REFRESH_TTL_SECONDS:2592000}
+  admin:
+    seed-enabled: ${ADMIN_SEED_ENABLED:false}
+    email: ${ADMIN_EMAIL:admin@financetracker.local}
+    password: ${ADMIN_PASSWORD:AdminPass123!}
+    full-name: ${ADMIN_FULL_NAME:System Admin}
+  ai:
+    enabled: false
+
+springdoc:
+  swagger-ui:
+    path: /swagger-ui.html

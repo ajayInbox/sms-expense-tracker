@@ -1,0 +1,43 @@
+package com.tracker.parser
+
+import com.google.common.truth.Truth.assertThat
+import org.junit.jupiter.api.Test
+
+class SmsMaskerTest {
+
+    @Test
+    fun `masks amounts account last4 UTRs VPAs dates and URLs without PII leakage`() {
+        val raw = "Sent Rs. 1,25,450.50 from Kotak Bank A/c XX4821 to rahul.sharma@okaxis on 26-11-2026. " +
+            "UPI Ref 431298765432. Call +919876543210 or visit https://kotak.com/track?id=9912."
+
+        val masked = SmsMasker.mask(raw)
+
+        assertThat(masked).doesNotContain("1,25,450.50")
+        assertThat(masked).doesNotContain("4821")
+        assertThat(masked).doesNotContain("rahul.sharma@okaxis")
+        assertThat(masked).doesNotContain("431298765432")
+        assertThat(masked).doesNotContain("9876543210")
+        assertThat(masked).doesNotContain("26-11-2026")
+        assertThat(masked).doesNotContain("kotak.com")
+
+        assertThat(masked).contains("Rs. 8,88,888.88")
+        assertThat(masked).contains("XX0000")
+        assertThat(masked).contains("merchant@upi")
+        assertThat(masked).contains("11-01-2025")
+        assertThat(masked).contains("999999999999")
+        assertThat(masked).contains("https://example.com/link")
+    }
+
+    @Test
+    fun `masks standalone card ending digits and MMM date format`() {
+        val raw = "INR 499.00 spent on Card ending 7711 on 26-Nov-26 at Netflix."
+        val masked = SmsMasker.mask(raw)
+
+        assertThat(masked).doesNotContain("499.00")
+        assertThat(masked).doesNotContain("7711")
+        assertThat(masked).doesNotContain("26-Nov-26")
+        assertThat(masked).contains("INR 888.88")
+        assertThat(masked).contains("ending 0000")
+        assertThat(masked).contains("11-Jan-25")
+    }
+}

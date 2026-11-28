@@ -1,0 +1,64 @@
+package com.tracker.parser
+
+import com.google.re2j.Pattern
+
+object SmsPreFilter {
+    sealed interface PreFilterResult {
+        data object Pass : PreFilterResult
+        data class Ignored(val reason: String) : PreFilterResult
+    }
+
+    private val PERSONAL_NUMBER_PATTERN = Pattern.compile("^(?:\\+91)?[0-9]{10,}$")
+    private val SENDER_STRIP_REGEX = Regex("[\\s-]+")
+
+    private val OTP_PATTERN = Pattern.compile(
+        "(?i)\\b(otp|one time password|verification code|cvv|mpin|secret code|do not share)\\b"
+    )
+    private val FAILED_PATTERN = Pattern.compile(
+        "(?i)\\b(failed|declined|unsuccessful|could not be processed|insufficient balance|rejected|reversed)\\b"
+    )
+    private val PROMO_PATTERN = Pattern.compile(
+        "(?i)\\b(statement is generated|min due|total due|pre-approved|apply now|cashback up to|offer valid|emi available|due on|kyc|click here)\\b"
+    )
+    private val BALANCE_ENQUIRY_PATTERN = Pattern.compile(
+        "(?i)\\b(available balance is|avail bal is)\\b"
+    )
+    private val CURRENCY_CUE_PATTERN = Pattern.compile(
+        "(?i)(?:(?:rs\\.?|inr|₹)\\s*|dear\\s+upi\\s+user.*?debited\\s+by\\s+)[0-9]"
+    )
+    private val DEBIT_CUE_PATTERN = Pattern.compile(
+        "(?i)\\b(debited|spent|paid|sent|deducted|withdrawn|purchase|txn of|transferred)\\b"
+    )
+
+    fun evaluate(sender: String, body: String): PreFilterResult {
+        val compactSender = sender.trim().replace(SENDER_STRIP_REGEX, "")
+        if (compactSender.isEmpty() || PERSONAL_NUMBER_PATTERN.matcher(compactSender).matches()) {
+            return PreFilterResult.Ignored("PERSONAL_NUMBER")
+        }
+
+        if (body.isBlank()) {
+            return PreFilterResult.Ignored("EMPTY_BODY")
+        }
+        if (OTP_PATTERN.matcher(body).find()) {
+            return PreFilterResult.Ignored("OTP_OR_AUTH")
+        }
+        if (FAILED_PATTERN.matcher(body).find()) {
+            return PreFilterResult.Ignored("FAILED_OR_DECLINED")
+        }
+        if (PROMO_PATTERN.matcher(body).find()) {
+            return PreFilterResult.Ignored("PROMO_OR_REMINDER")
+        }
+
+        val hasDebitCue = DEBIT_CUE_PATTERN.matcher(body).find()
+        if (BALANCE_ENQUIRY_PATTERN.matcher(body).find() && !hasDebitCue) {
+            return PreFilterResult.Ignored("BALANCE_ENQUIRY")
+        }
+
+        val hasCurrencyCue = CURRENCY_CUE_PATTERN.matcher(body).find()
+        if (!hasCurrencyCue || !hasDebitCue) {
+            return PreFilterResult.Ignored("NOT_A_DEBIT_ALERT")
+        }
+
+        return PreFilterResult.Pass
+    }
+}

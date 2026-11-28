@@ -1,0 +1,350 @@
+package com.tracker.mvp.data.repository
+
+import com.tracker.mvp.data.local.dao.ExpenseDao
+import com.tracker.mvp.data.local.dao.MerchantRuleDao
+import com.tracker.mvp.data.local.dao.UnparsedSmsDao
+import com.tracker.mvp.data.local.entity.ExpenseSyncState
+import com.tracker.mvp.data.local.entity.LocalExpenseEntity
+import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
+import com.tracker.mvp.data.local.entity.LocalUnparsedSmsEntity
+import com.tracker.mvp.data.local.entity.UnparsedSmsStatus
+import com.tracker.mvp.data.local.prefs.SyncPreferences
+import com.tracker.mvp.data.remote.ApiService
+import com.tracker.mvp.data.remote.dto.ExpenseBatchItemDto
+import com.tracker.mvp.data.remote.dto.ExpenseBatchRequestDto
+import com.tracker.mvp.data.remote.dto.ExpenseDto
+import com.tracker.mvp.data.remote.dto.PatchExpenseRequestDto
+import com.tracker.mvp.data.remote.dto.SubmitUnparsedReportRequestDto
+import kotlinx.coroutines.flow.Flow
+import java.time.Instant
+import java.time.YearMonth
+import java.time.ZoneId
+import java.util.Locale
+import java.util.UUID
+import javax.inject.Inject
+import javax.inject.Singleton
+
+@Singleton
+class ExpenseRepository @Inject constructor(
+    private val apiService: ApiService,
+    private val expenseDao: ExpenseDao,
+    private val unparsedSmsDao: UnparsedSmsDao,
+    private val merchantRuleDao: MerchantRuleDao,
+    private val categoryRepository: CategoryRepository,
+    private val syncPreferences: SyncPreferences
+) {
+    fun observeConfirmedForMonth(month: YearMonth, zoneId: ZoneId = ZoneId.systemDefault()): Flow<List<LocalExpenseEntity>> {
+        val startMs = month.atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val endMs = month.plusMonths(1).atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        return expenseDao.observeConfirmedBetween(startMs, endMs)
+    }
+
+    fun observeDrafts(): Flow<List<LocalExpenseEntity>> = expenseDao.observeDrafts()
+
+    fun observeIgnoredDrafts(): Flow<List<LocalExpenseEntity>> = expenseDao.observeIgnoredDrafts()
+
+    fun observeDraftCount(): Flow<Int> = expenseDao.observeDraftCount()
+
+    fun observePendingOutboxCount(): Flow<Int> = expenseDao.observePendingOutboxCount()
+
+    fun observePendingUnparsed(): Flow<List<LocalUnparsedSmsEntity>> = unparsedSmsDao.observePendingOrReported()
+
+    fun observePendingUnparsedCount(): Flow<Int> = unparsedSmsDao.observePendingOrReportedCount()
+
+    suspend fun getExpenseById(id: String): LocalExpenseEntity? = expenseDao.getById(id)
+
+    suspend fun getUnparsedById(id: String): LocalUnparsedSmsEntity? = unparsedSmsDao.getById(id)
+
+    suspend fun updateDraftStatus(expenseId: String, newStatus: String) {
+        val current = expenseDao.getById(expenseId) ?: return
+        val nextSyncState = if (current.syncState == ExpenseSyncState.PENDING_CREATE) {
+            ExpenseSyncState.PENDING_CREATE
+        } else {
+            ExpenseSyncState.PENDING_UPDATE
+        }
+        expenseDao.upsert(
+            current.copy(
+                status = newStatus,
+                updatedAtEpochMs = System.currentTimeMillis(),
+                syncState = nextSyncState
+            )
+        )
+    }
+
+    suspend fun confirmAllHighConfidenceDrafts(): Int {
+        val now = System.currentTimeMillis()
+        val highDrafts = expenseDao.getBySyncState(ExpenseSyncState.PENDING_CREATE, 500) +
+            expenseDao.getBySyncState(ExpenseSyncState.SYNCED, 500)
+        // Simply read all drafts cleanly via update query or filter
+        var count = 0
+        for (draft in highDrafts) {
+            if (!draft.deleted && draft.status == "DRAFT" && draft.parseConfidence == "HIGH") {
+                val nextSyncState = if (draft.syncState == ExpenseSyncState.PENDING_CREATE) {
+                    ExpenseSyncState.PENDING_CREATE
+                } else {
+                    ExpenseSyncState.PENDING_UPDATE
+                }
+                expenseDao.upsert(draft.copy(status = "CONFIRMED", updatedAtEpochMs = now, syncState = nextSyncState))
+                count++
+            }
+        }
+        return count
+    }
+
+    suspend fun saveOrUpdateExpense(
+        existingId: String?,
+        amountPaise: Long,
+        merchant: String,
+        categoryId: String,
+        occurredAtEpochMs: Long,
+        paymentInstrument: String?,
+        notes: String?,
+        status: String,
+        rememberMerchantCategory: Boolean,
+        linkedUnparsedId: String? = null
+    ): LocalExpenseEntity {
+        val now = System.currentTimeMillis()
+        val existing = existingId?.let { expenseDao.getById(it) }
+        val entity = if (existing != null) {
+            val nextSync = if (existing.syncState == ExpenseSyncState.PENDING_CREATE) {
+                ExpenseSyncState.PENDING_CREATE
+            } else {
+                ExpenseSyncState.PENDING_UPDATE
+            }
+            existing.copy(
+                amountPaise = amountPaise,
+                merchant = merchant.trim(),
+                categoryId = categoryId,
+                occurredAtEpochMs = occurredAtEpochMs,
+                paymentInstrument = paymentInstrument?.takeIf { it.isNotBlank() },
+                notes = notes?.takeIf { it.isNotBlank() },
+                status = status,
+                updatedAtEpochMs = now,
+                syncState = nextSync
+            )
+        } else {
+            LocalExpenseEntity(
+                id = UUID.randomUUID().toString(),
+                smsFingerprint = null,
+                status = status,
+                source = "MANUAL",
+                amountPaise = amountPaise,
+                currency = "INR",
+                direction = "DEBIT",
+                merchant = merchant.trim(),
+                paymentInstrument = paymentInstrument?.takeIf { it.isNotBlank() },
+                accountLast4 = null,
+                categoryId = categoryId,
+                occurredAtEpochMs = occurredAtEpochMs,
+                parserRuleKey = null,
+                parseConfidence = "HIGH",
+                notes = notes?.takeIf { it.isNotBlank() },
+                deleted = false,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now,
+                rawSmsSender = null,
+                rawSmsBody = null,
+                syncState = ExpenseSyncState.PENDING_CREATE,
+                syncError = null
+            )
+        }
+
+        expenseDao.upsert(entity)
+
+        if (linkedUnparsedId != null) {
+            unparsedSmsDao.updateStatus(linkedUnparsedId, UnparsedSmsStatus.LOGGED_MANUALLY, entity.id)
+        }
+
+        if (rememberMerchantCategory) {
+            val keyword = entity.merchant.trim().lowercase(Locale.ROOT)
+            if (keyword.isNotEmpty() && keyword != "unknown merchant") {
+                merchantRuleDao.upsert(
+                    LocalMerchantRuleEntity(
+                        id = "user_$keyword",
+                        keyword = keyword,
+                        categoryId = categoryId,
+                        priority = 10,
+                        isUserOverride = true,
+                        updatedAtEpochMs = now
+                    )
+                )
+            }
+        }
+
+        return entity
+    }
+
+    suspend fun softDeleteExpense(expenseId: String) {
+        val existing = expenseDao.getById(expenseId) ?: return
+        val nextSync = if (existing.syncState == ExpenseSyncState.PENDING_CREATE) {
+            // Never existed on server; mark deleted & synced locally
+            ExpenseSyncState.SYNCED
+        } else {
+            ExpenseSyncState.PENDING_DELETE
+        }
+        expenseDao.upsert(
+            existing.copy(
+                deleted = true,
+                updatedAtEpochMs = System.currentTimeMillis(),
+                syncState = nextSync
+            )
+        )
+    }
+
+    suspend fun dismissUnparsed(unparsedId: String) {
+        unparsedSmsDao.updateStatus(unparsedId, UnparsedSmsStatus.DISMISSED, null)
+    }
+
+    suspend fun reportUnparsedFormat(unparsedId: String, maskedBody: String): Result<Unit> {
+        val item = unparsedSmsDao.getById(unparsedId)
+            ?: return Result.failure(IllegalStateException("Unparsed SMS not found"))
+        val rulesVersion = syncPreferences.snapshot().localRulesVersion
+        return runCatching {
+            apiService.submitUnparsedReport(
+                SubmitUnparsedReportRequestDto(
+                    senderHeader = item.sender,
+                    maskedBody = maskedBody.trim(),
+                    failureReason = item.failureReason,
+                    clientRulesVersion = rulesVersion
+                )
+            )
+            unparsedSmsDao.updateStatus(unparsedId, UnparsedSmsStatus.REPORTED, item.linkedExpenseId)
+        }
+    }
+
+    suspend fun syncOutboxAndPull() {
+        // 1. Push PENDING_CREATE in batches of 100 (rawSmsBody is NEVER included)
+        while (true) {
+            val creates = expenseDao.getBySyncState(ExpenseSyncState.PENDING_CREATE, 100)
+            if (creates.isEmpty()) break
+
+            val batchItems = creates.map { e ->
+                ExpenseBatchItemDto(
+                    id = e.id,
+                    smsFingerprint = e.smsFingerprint,
+                    status = e.status,
+                    source = e.source,
+                    amountPaise = e.amountPaise,
+                    currency = e.currency,
+                    direction = e.direction,
+                    merchant = e.merchant,
+                    paymentInstrument = e.paymentInstrument,
+                    accountLast4 = e.accountLast4,
+                    categoryId = e.categoryId,
+                    occurredAt = Instant.ofEpochMilli(e.occurredAtEpochMs).toString(),
+                    parserRuleKey = e.parserRuleKey,
+                    parseConfidence = e.parseConfidence,
+                    notes = e.notes
+                )
+            }
+            val resp = apiService.ingestExpenseBatch(ExpenseBatchRequestDto(batchItems))
+            val syncedIds = resp.createdIds + resp.duplicateIds
+            if (syncedIds.isNotEmpty()) {
+                expenseDao.markSynced(syncedIds)
+            }
+            if (resp.errors.isNotEmpty()) {
+                for (err in resp.errors) {
+                    expenseDao.getById(err.id)?.let { bad ->
+                        expenseDao.upsert(bad.copy(syncError = "${err.code}: ${err.message}"))
+                    }
+                }
+                break
+            }
+        }
+
+        // 2. Push PENDING_UPDATE
+        val updates = expenseDao.getBySyncState(ExpenseSyncState.PENDING_UPDATE, 100)
+        for (item in updates) {
+            apiService.patchExpense(
+                item.id,
+                PatchExpenseRequestDto(
+                    status = item.status,
+                    amountPaise = item.amountPaise,
+                    direction = item.direction,
+                    merchant = item.merchant,
+                    paymentInstrument = item.paymentInstrument,
+                    accountLast4 = item.accountLast4,
+                    categoryId = item.categoryId,
+                    occurredAt = Instant.ofEpochMilli(item.occurredAtEpochMs).toString(),
+                    notes = item.notes,
+                    rememberMerchantCategory = hasUserOverrideFor(item.merchant, item.categoryId)
+                )
+            )
+            expenseDao.markSynced(listOf(item.id))
+        }
+
+        // 3. Push PENDING_DELETE
+        val deletes = expenseDao.getBySyncState(ExpenseSyncState.PENDING_DELETE, 100)
+        for (item in deletes) {
+            val response = apiService.deleteExpense(item.id)
+            if (response.isSuccessful || response.code() == 404) {
+                expenseDao.markSynced(listOf(item.id))
+            }
+        }
+
+        // 4. Sync categories & merchant rules before pulling expenses (FK safety)
+        categoryRepository.syncFromRemote()
+
+        // 5. Incremental pull from backend
+        val cursor = syncPreferences.snapshot().lastExpensePullIso
+        var page = 0
+        var latestServerTime: String? = null
+        while (true) {
+            val resp = apiService.listExpenses(
+                updatedSince = cursor,
+                includeDeleted = true,
+                page = page,
+                size = 100
+            )
+            latestServerTime = resp.serverTime
+            val merged = resp.items.mapNotNull { remote ->
+                val existing = expenseDao.getById(remote.id)
+                if (existing != null && existing.syncState != ExpenseSyncState.SYNCED) {
+                    null // Keep unpushed local changes
+                } else {
+                    remote.toLocalEntity(existing)
+                }
+            }
+            if (merged.isNotEmpty()) {
+                expenseDao.upsertAll(merged)
+            }
+            if (!resp.hasMore) break
+            page++
+        }
+        syncPreferences.setLastExpensePullIso(latestServerTime)
+    }
+
+    private suspend fun hasUserOverrideFor(merchant: String, categoryId: String): Boolean {
+        val kw = merchant.trim().lowercase(Locale.ROOT)
+        return merchantRuleDao.getAll().any {
+            it.isUserOverride && it.keyword.equals(kw, ignoreCase = true) && it.categoryId == categoryId
+        }
+    }
+
+    private fun ExpenseDto.toLocalEntity(existing: LocalExpenseEntity?): LocalExpenseEntity {
+        return LocalExpenseEntity(
+            id = id,
+            smsFingerprint = smsFingerprint,
+            status = status,
+            source = source,
+            amountPaise = amountPaise,
+            currency = currency,
+            direction = direction,
+            merchant = merchant,
+            paymentInstrument = paymentInstrument,
+            accountLast4 = accountLast4,
+            categoryId = categoryId,
+            occurredAtEpochMs = Instant.parse(occurredAt).toEpochMilli(),
+            parserRuleKey = parserRuleKey,
+            parseConfidence = parseConfidence,
+            notes = notes,
+            deleted = deleted,
+            createdAtEpochMs = Instant.parse(createdAt).toEpochMilli(),
+            updatedAtEpochMs = Instant.parse(updatedAt).toEpochMilli(),
+            rawSmsSender = existing?.rawSmsSender,
+            rawSmsBody = existing?.rawSmsBody,
+            syncState = ExpenseSyncState.SYNCED,
+            syncError = null
+        )
+    }
+}
