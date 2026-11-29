@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -5,6 +7,30 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
     alias(libs.plugins.hilt)
+}
+
+val localProperties = Properties().apply {
+    val localFile = rootProject.file("local.properties")
+    if (localFile.exists()) {
+        localFile.inputStream().use { load(it) }
+    }
+}
+
+fun getConfigValue(key: String): String? =
+    System.getenv(key)?.takeIf { it.isNotBlank() }
+        ?: localProperties.getProperty(key)?.takeIf { it.isNotBlank() }
+
+fun normalizeBaseUrl(raw: String): String {
+    val trimmed = raw.trim()
+    return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+}
+
+fun resolveApiBaseUrl(variantKey: String, fallback: String): String {
+    val raw = providers.gradleProperty("apiUrl").orNull?.takeIf { it.isNotBlank() }
+        ?: getConfigValue(variantKey)
+        ?: getConfigValue("API_BASE_URL")
+        ?: fallback
+    return normalizeBaseUrl(raw)
 }
 
 android {
@@ -15,15 +41,37 @@ android {
         applicationId = "com.tracker.mvp"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = getConfigValue("APP_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = getConfigValue("APP_VERSION_NAME") ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField("String", "API_BASE_URL", "\"http://127.0.0.1:8080/\"")
+    }
+
+    val keystorePath = getConfigValue("SIGNING_KEYSTORE_PATH")
+
+    signingConfigs {
+        create("release") {
+            if (!keystorePath.isNullOrBlank()) {
+                storeFile = rootProject.file(keystorePath)
+                storePassword = getConfigValue("SIGNING_STORE_PASSWORD")
+                keyAlias = getConfigValue("SIGNING_KEY_ALIAS")
+                keyPassword = getConfigValue("SIGNING_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            val debugApiUrl = resolveApiBaseUrl("API_BASE_URL_DEBUG", "http://127.0.0.1:8080/")
+            buildConfigField("String", "API_BASE_URL", "\"$debugApiUrl\"")
+        }
         release {
+            val releaseApiUrl = resolveApiBaseUrl("API_BASE_URL_RELEASE", "http://127.0.0.1:8080/")
+            buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\"")
+
+            if (!keystorePath.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
