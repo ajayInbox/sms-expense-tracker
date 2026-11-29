@@ -195,7 +195,26 @@ class ReviewQueueViewModel @Inject constructor(
             val res = expenseRepository.reportUnparsedFormat(unparsedId, maskedBody)
             isReporting.value = false
             res.fold(
-                onSuccess = { onSuccess() },
+                onSuccess = {
+                    workScheduler.enqueueDelayedRuleSync()
+                    onSuccess()
+                },
+                onFailure = { err -> reportError.value = err.message ?: "Failed to submit report" }
+            )
+        }
+    }
+
+    fun submitDraftMaskedReport(expenseId: String, maskedBody: String, onSuccess: () -> Unit) {
+        viewModelScope.launch {
+            isReporting.value = true
+            reportError.value = null
+            val res = expenseRepository.reportLowConfidenceDraftFormat(expenseId, maskedBody)
+            isReporting.value = false
+            res.fold(
+                onSuccess = {
+                    workScheduler.enqueueDelayedRuleSync()
+                    onSuccess()
+                },
                 onFailure = { err -> reportError.value = err.message ?: "Failed to submit report" }
             )
         }

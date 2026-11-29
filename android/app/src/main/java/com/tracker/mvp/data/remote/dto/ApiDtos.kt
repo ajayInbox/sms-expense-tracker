@@ -192,6 +192,21 @@ data class SubmitUnparsedReportResponseDto(
 )
 
 @Serializable
+data class VerifyFailedRequestDto(
+    val ruleKey: String? = null,
+    val clientRulesVersion: Long,
+    val failureReason: String
+)
+
+@Serializable
+data class VerifyFailedResponseDto(
+    val reportId: String,
+    val status: String,
+    val clientVerifyFailures: Int,
+    val deactivatedRuleKey: String? = null
+)
+
+@Serializable
 data class ApiErrorDto(
     val code: String,
     val message: String,

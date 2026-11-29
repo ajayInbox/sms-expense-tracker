@@ -9,6 +9,8 @@ public interface ParserRuleRepository extends JpaRepository<ParserRuleEntity, St
 
     List<ParserRuleEntity> findByVersionGreaterThanOrderByVersionAsc(long sinceVersion);
 
+    List<ParserRuleEntity> findByIsActiveTrueOrderByPriorityAsc();
+
     @Query("SELECT COALESCE(MAX(r.version), 0) FROM ParserRuleEntity r")
     long findMaxVersion();
 }

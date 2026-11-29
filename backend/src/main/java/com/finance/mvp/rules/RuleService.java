@@ -11,7 +11,13 @@ import com.finance.mvp.rules.RuleDtos.TestRuleRequest;
 import com.finance.mvp.rules.RuleDtos.TestRuleResponse;
 import com.finance.mvp.rules.RuleDtos.UnparsedReportDto;
 import com.finance.mvp.rules.RuleDtos.UpdateReportStatusRequest;
+import com.finance.mvp.rules.RuleDtos.VerifyFailedRequest;
+import com.finance.mvp.rules.RuleDtos.VerifyFailedResponse;
 import com.finance.mvp.rules.RuleEnums.ReportStatus;
+import com.finance.mvp.rules.RuleEnums.RuleSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -26,13 +32,13 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
 public class RuleService {
 
+    private static final Logger log = LoggerFactory.getLogger(RuleService.class);
     private static final int DAILY_REPORT_LIMIT = 20;
     private static final Pattern LONG_DIGIT_SEQUENCE = Pattern.compile("\\d{10,}");
     private static final Pattern OTP_KEYWORD_PATTERN = Pattern.compile(
@@ -49,15 +55,15 @@ public class RuleService {
             occurrence_count = unparsed_sms_reports.occurrence_count + 1,
             client_rules_version = GREATEST(unparsed_sms_reports.client_rules_version, EXCLUDED.client_rules_version),
             last_reported_at = NOW()
-        RETURNING id, status, occurrence_count
+        RETURNING id, status, occurrence_count, ai_attempts
         """;
 
     private static final String UPSERT_RULE_SQL = """
         INSERT INTO parser_rules (
             rule_key, bank_name, tier, sender_pattern, body_pattern,
             direction_default, instrument_type, priority, version, is_active,
-            sample_masked_sms, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nextval('parser_rule_version_seq'), ?, ?, NOW(), NOW())
+            sample_masked_sms, rule_source, source_report_id, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, nextval('parser_rule_version_seq'), ?, ?, 'ADMIN', ?, NOW(), NOW())
         ON CONFLICT (rule_key) DO UPDATE SET
             bank_name = EXCLUDED.bank_name,
             tier = EXCLUDED.tier,
@@ -69,6 +75,8 @@ public class RuleService {
             version = nextval('parser_rule_version_seq'),
             is_active = EXCLUDED.is_active,
             sample_masked_sms = EXCLUDED.sample_masked_sms,
+            rule_source = 'ADMIN',
+            source_report_id = COALESCE(EXCLUDED.source_report_id, parser_rules.source_report_id),
             updated_at = NOW()
         RETURNING version
         """;
@@ -77,18 +85,23 @@ public class RuleService {
     private final UnparsedSmsReportRepository unparsedReportRepository;
     private final RuleValidationService ruleValidationService;
     private final JdbcTemplate jdbcTemplate;
-    private final ConcurrentHashMap<UUID, DailyReportCounter> dailyCounters = new ConcurrentHashMap<>();
+    private final ApplicationEventPublisher eventPublisher;
+    private final AiProperties aiProperties;
 
     public RuleService(
         ParserRuleRepository parserRuleRepository,
         UnparsedSmsReportRepository unparsedReportRepository,
         RuleValidationService ruleValidationService,
-        JdbcTemplate jdbcTemplate
+        JdbcTemplate jdbcTemplate,
+        ApplicationEventPublisher eventPublisher,
+        AiProperties aiProperties
     ) {
         this.parserRuleRepository = parserRuleRepository;
         this.unparsedReportRepository = unparsedReportRepository;
         this.ruleValidationService = ruleValidationService;
         this.jdbcTemplate = jdbcTemplate;
+        this.eventPublisher = eventPublisher;
+        this.aiProperties = aiProperties;
     }
 
     @Transactional(readOnly = true)
@@ -113,12 +126,13 @@ public class RuleService {
         String normalizedBody = request.maskedBody().trim().replaceAll("\\s+", " ");
         String templateHash = sha256Hex(normalizedSender + "|" + normalizedBody);
 
-        return jdbcTemplate.queryForObject(
+        UpsertReportRow row = jdbcTemplate.queryForObject(
             UPSERT_UNPARSED_SQL,
-            (rs, rowNum) -> new SubmitUnparsedReportResponse(
+            (rs, rowNum) -> new UpsertReportRow(
                 UUID.fromString(rs.getString("id")),
                 ReportStatus.valueOf(rs.getString("status")),
-                rs.getInt("occurrence_count")
+                rs.getInt("occurrence_count"),
+                rs.getInt("ai_attempts")
             ),
             UUID.randomUUID(),
             templateHash,
@@ -127,6 +141,107 @@ public class RuleService {
             request.failureReason().trim(),
             request.clientRulesVersion(),
             user.userId()
+        );
+
+        if (row != null && row.status() == ReportStatus.OPEN && row.aiAttempts() == 0 && aiProperties.isEnabled()) {
+            log.info(
+                "Submitted unparsed report {}: sender={}, occurrenceCount={}, scheduling async AI generation",
+                row.id(),
+                normalizedSender,
+                row.occurrenceCount()
+            );
+            eventPublisher.publishEvent(new UnparsedReportCreatedEvent(row.id()));
+        } else if (row != null) {
+            log.info(
+                "Submitted unparsed report {} without triggering AI: sender={}, status={}, occurrenceCount={}, aiAttempts={}, aiEnabled={}",
+                row.id(),
+                normalizedSender,
+                row.status(),
+                row.occurrenceCount(),
+                row.aiAttempts(),
+                aiProperties.isEnabled()
+            );
+        }
+
+        return new SubmitUnparsedReportResponse(row.id(), row.status(), row.occurrenceCount());
+    }
+
+    @Transactional
+    public UnparsedReportDto retryAiGeneration(UUID reportId) {
+        UnparsedSmsReportEntity report = unparsedReportRepository.findById(reportId)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "REPORT_NOT_FOUND", "Unparsed report not found"));
+        if (!aiProperties.isEnabled()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "AI_DISABLED", "AI rule generation is disabled");
+        }
+        report.setStatus(ReportStatus.OPEN);
+        report.setAiLastError(null);
+        UnparsedSmsReportEntity saved = unparsedReportRepository.save(report);
+        log.info("Admin requested AI retry for report {} (sender={})", reportId, saved.getSenderHeader());
+        eventPublisher.publishEvent(new UnparsedReportCreatedEvent(saved.getId()));
+        return UnparsedReportDto.from(saved);
+    }
+
+    @Transactional
+    public VerifyFailedResponse reportVerifyFailed(UUID reportId, VerifyFailedRequest request) {
+        UnparsedSmsReportEntity report = unparsedReportRepository.findById(reportId)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "REPORT_NOT_FOUND", "Unparsed report not found"));
+
+        int nextFailures = report.getClientVerifyFailures() + 1;
+        report.setClientVerifyFailures(nextFailures);
+        report.setStatus(ReportStatus.NEEDS_ADMIN_REVIEW);
+
+        String failureNote = "Client verify failed (rules v" + request.clientRulesVersion() + "): " + request.failureReason().trim();
+        if (report.getAiLastError() == null || report.getAiLastError().isBlank()) {
+            report.setAiLastError(failureNote);
+        } else if (!report.getAiLastError().contains(failureNote)) {
+            report.setAiLastError(report.getAiLastError() + " | " + failureNote);
+        }
+        unparsedReportRepository.save(report);
+
+        String targetRuleKey = (request.ruleKey() != null && !request.ruleKey().isBlank())
+            ? request.ruleKey().trim()
+            : report.getResolvedRuleKey();
+
+        String deactivatedRuleKey = null;
+        if (targetRuleKey != null && !targetRuleKey.isBlank()) {
+            ParserRuleEntity rule = parserRuleRepository.findById(targetRuleKey).orElse(null);
+            if (rule != null && rule.getRuleSource() == RuleSource.AI) {
+                int ruleFailures = rule.getVerifyFailureCount() + 1;
+                int threshold = Math.max(1, aiProperties.getVerifyFailureDisableThreshold());
+                if (ruleFailures >= threshold && rule.isActive()) {
+                    jdbcTemplate.update(
+                        """
+                        UPDATE parser_rules
+                        SET verify_failure_count = ?,
+                            is_active = FALSE,
+                            version = nextval('parser_rule_version_seq'),
+                            updated_at = NOW()
+                        WHERE rule_key = ?
+                        """,
+                        ruleFailures,
+                        targetRuleKey
+                    );
+                    deactivatedRuleKey = targetRuleKey;
+                } else {
+                    jdbcTemplate.update(
+                        """
+                        UPDATE parser_rules
+                        SET verify_failure_count = ?,
+                            updated_at = NOW()
+                        WHERE rule_key = ?
+                        """,
+                        ruleFailures,
+                        targetRuleKey
+                    );
+                }
+            }
+        }
+
+        return new VerifyFailedResponse(
+            report.getId(),
+            report.getStatus(),
+            nextFailures,
+            deactivatedRuleKey
         );
     }
 
@@ -174,7 +289,8 @@ public class RuleService {
             request.instrumentType().name(),
             priority,
             isActive,
-            request.sampleMaskedSms()
+            request.sampleMaskedSms(),
+            request.resolveReportId()
         );
 
         if (request.resolveReportId() != null) {
@@ -228,13 +344,19 @@ public class RuleService {
 
     private void enforceDailyQuota(UUID userId) {
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
-        DailyReportCounter updated = dailyCounters.compute(userId, (key, existing) -> {
-            if (existing == null || !existing.date().equals(today)) {
-                return new DailyReportCounter(today, 1);
-            }
-            return new DailyReportCounter(today, existing.count() + 1);
-        });
-        if (updated.count() > DAILY_REPORT_LIMIT) {
+        Integer count = jdbcTemplate.queryForObject(
+            """
+            INSERT INTO ai_report_usage (user_id, usage_date, report_count)
+            VALUES (?, ?, 1)
+            ON CONFLICT (user_id, usage_date) DO UPDATE
+                SET report_count = ai_report_usage.report_count + 1
+            RETURNING report_count
+            """,
+            Integer.class,
+            userId,
+            today
+        );
+        if (count != null && count > DAILY_REPORT_LIMIT) {
             throw new ApiException(
                 HttpStatus.TOO_MANY_REQUESTS,
                 "RATE_LIMIT_EXCEEDED",
@@ -253,6 +375,11 @@ public class RuleService {
         }
     }
 
-    private record DailyReportCounter(LocalDate date, int count) {
+    private record UpsertReportRow(
+        UUID id,
+        ReportStatus status,
+        int occurrenceCount,
+        int aiAttempts
+    ) {
     }
 }

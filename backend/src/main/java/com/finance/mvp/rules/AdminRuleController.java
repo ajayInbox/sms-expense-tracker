@@ -52,4 +52,9 @@ public class AdminRuleController {
     ) {
         return ruleService.updateReportStatus(id, request);
     }
+
+    @PostMapping("/unparsed-reports/{id}/retry-ai")
+    public UnparsedReportDto retryAiGeneration(@PathVariable UUID id) {
+        return ruleService.retryAiGeneration(id);
+    }
 }

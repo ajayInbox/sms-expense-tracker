@@ -44,6 +44,7 @@ class SmsParserEngine {
             .toList()
 
         var amountParseFailed = false
+        var lastAmountFailedRuleKey: String? = null
 
         for (rule in sortedRules) {
             val compiled = getOrCompile(rule) ?: continue
@@ -56,6 +57,7 @@ class SmsParserEngine {
             val amountPaise = AmountParser.parseToPaise(rawAmount)
             if (amountPaise == null) {
                 amountParseFailed = true
+                lastAmountFailedRuleKey = rule.ruleKey
                 continue
             }
 
@@ -98,7 +100,7 @@ class SmsParserEngine {
         }
 
         return if (amountParseFailed) {
-            ParseResult.Unparsed("AMOUNT_PARSE_FAILED")
+            ParseResult.Unparsed("AMOUNT_PARSE_FAILED", lastAmountFailedRuleKey)
         } else {
             ParseResult.Unparsed("NO_MATCHING_RULE")
         }

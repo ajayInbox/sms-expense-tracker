@@ -9,3 +9,11 @@ android/.idea/
 *.iml
 .DS_Store
 *.log
+
+# Local secrets & overrides
+.env
+.env.*
+!.env.example
+**/application-local.yml
+**/application-local.yaml
+**/application-local.properties
