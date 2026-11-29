@@ -1,5 +1,6 @@
 package com.finance.mvp.rules;
 
+import com.finance.mvp.rules.RuleDtos.AiCandidatePreview;
 import com.finance.mvp.rules.RuleEnums.ReportStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -7,6 +8,8 @@ import jakarta.persistence.EnumType;
 import jakarta.persistence.Enumerated;
 import jakarta.persistence.Id;
 import jakarta.persistence.Table;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 import java.util.UUID;
@@ -52,6 +55,19 @@ public class UnparsedSmsReportEntity {
     @Column(name = "last_reported_at", nullable = false)
     private Instant lastReportedAt;
 
+    @Column(name = "ai_attempts", nullable = false)
+    private int aiAttempts = 0;
+
+    @Column(name = "ai_last_error", columnDefinition = "TEXT")
+    private String aiLastError;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "ai_candidate_json", columnDefinition = "jsonb")
+    private AiCandidatePreview aiCandidateJson;
+
+    @Column(name = "client_verify_failures", nullable = false)
+    private int clientVerifyFailures = 0;
+
     public UUID getId() { return id; }
     public void setId(UUID id) { this.id = id; }
     public String getTemplateHash() { return templateHash; }
@@ -76,4 +92,12 @@ public class UnparsedSmsReportEntity {
     public void setFirstReportedAt(Instant firstReportedAt) { this.firstReportedAt = firstReportedAt; }
     public Instant getLastReportedAt() { return lastReportedAt; }
     public void setLastReportedAt(Instant lastReportedAt) { this.lastReportedAt = lastReportedAt; }
+    public int getAiAttempts() { return aiAttempts; }
+    public void setAiAttempts(int aiAttempts) { this.aiAttempts = aiAttempts; }
+    public String getAiLastError() { return aiLastError; }
+    public void setAiLastError(String aiLastError) { this.aiLastError = aiLastError; }
+    public AiCandidatePreview getAiCandidateJson() { return aiCandidateJson; }
+    public void setAiCandidateJson(AiCandidatePreview aiCandidateJson) { this.aiCandidateJson = aiCandidateJson; }
+    public int getClientVerifyFailures() { return clientVerifyFailures; }
+    public void setClientVerifyFailures(int clientVerifyFailures) { this.clientVerifyFailures = clientVerifyFailures; }
 }

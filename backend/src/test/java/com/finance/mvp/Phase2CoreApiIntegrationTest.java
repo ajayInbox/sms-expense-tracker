@@ -30,6 +30,7 @@ import com.finance.mvp.rules.RuleEnums.InstrumentType;
 import com.finance.mvp.rules.RuleEnums.ReportStatus;
 import com.finance.mvp.rules.RuleEnums.RuleTier;
 import com.finance.mvp.rules.RuleSuggestionProvider;
+import com.finance.mvp.rules.RuleSuggestionProvider.RuleSuggestionContext;
 import com.finance.mvp.rules.RuleValidationService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -330,7 +331,9 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
                 }
             }
         }
-        assertThat(ruleSuggestionProvider.suggestRule("JD-KOTAKB-S", "test")).isEmpty();
+        assertThat(ruleSuggestionProvider.suggestRule(
+            new RuleSuggestionContext("JD-KOTAKB-S", "test", "NO_MATCHING_RULE", List.of())
+        )).isEmpty();
 
         // 1. User unparsed report rejects unmasked 10+ digit PII and OTP keywords
         ResponseEntity<ApiError> piiReject = restTemplate.exchange(

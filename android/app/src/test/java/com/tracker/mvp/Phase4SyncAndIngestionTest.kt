@@ -83,6 +83,16 @@ class Phase4SyncAndIngestionTest {
             json = json
         )
         parserEngine = SmsParserEngine()
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor(AuthInterceptor(tokenStorage))
+            .build()
+        apiService = Retrofit.Builder()
+            .baseUrl(server.url("/"))
+            .client(okHttp)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+            .create(ApiService::class.java)
+
         ingestUseCase = IngestSmsBatchUseCase(
             databaseSeeder = databaseSeeder,
             parserRuleDao = db.parserRuleDao(),
@@ -96,18 +106,10 @@ class Phase4SyncAndIngestionTest {
             parserRuleDao = db.parserRuleDao(),
             merchantRuleDao = db.merchantRuleDao(),
             expenseDao = db.expenseDao(),
-            parserEngine = parserEngine
+            parserEngine = parserEngine,
+            apiService = apiService,
+            syncPreferences = syncPreferences
         )
-
-        val okHttp = OkHttpClient.Builder()
-            .addInterceptor(AuthInterceptor(tokenStorage))
-            .build()
-        apiService = Retrofit.Builder()
-            .baseUrl(server.url("/"))
-            .client(okHttp)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-            .build()
-            .create(ApiService::class.java)
 
         categoryRepository = CategoryRepository(
             apiService = apiService,
@@ -265,6 +267,109 @@ class Phase4SyncAndIngestionTest {
         assertThat(drafts[0].amountPaise).isEqualTo(75_000L)
         assertThat(drafts[0].parserRuleKey).isEqualTo("kotak_netbanking_v1")
         assertThat(drafts[0].syncState).isEqualTo(ExpenseSyncState.PENDING_CREATE)
+    }
+
+    @Test
+    fun reportedUnparsedSmsTriggersVerifyFailedOncePerRulesVersionWhenStillUnparsed() = runTest {
+        val kotakSms = RawSms(
+            sender = "JD-KOTAKB-S",
+            body = "Money transferred Rs.750.00 via Kotak NetBanking Ref 999888777666",
+            receivedAtMillis = 1_732_630_020_000L
+        )
+        ingestUseCase(listOf(kotakSms), "SMS_LIVE")
+        val unparsedItem = db.unparsedSmsDao().getPendingOrReported().single()
+        syncPreferences.setLocalRulesVersion(18L)
+
+        server.enqueue(
+            MockResponse().setResponseCode(202).setBody(
+                """{"reportId":"rep-123","status":"OPEN","occurrenceCount":1}"""
+            )
+        )
+        val reportResult = expenseRepository.reportUnparsedFormat(unparsedItem.id, unparsedItem.maskedBody)
+        assertThat(reportResult.isSuccess).isTrue()
+
+        val afterReport = db.unparsedSmsDao().getById(unparsedItem.id)!!
+        assertThat(afterReport.status).isEqualTo(UnparsedSmsStatus.REPORTED)
+        assertThat(afterReport.remoteReportId).isEqualTo("rep-123")
+        assertThat(afterReport.reportedAtRulesVersion).isEqualTo(18L)
+
+        // Consume POST /api/v1/unparsed-reports
+        server.takeRequest()
+
+        // Sync new rule version 19 that does NOT match this Kotak SMS -> verify-failed should be called once
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "latestVersion": 19,
+                  "rules": [
+                    {
+                      "ruleKey": "ai_kotak_broken_v1",
+                      "bankName": "KOTAK",
+                      "tier": "BANK_TEMPLATE",
+                      "senderPattern": "(?i).*KOTAK.*",
+                      "bodyPattern": "(?i)nonmatching\\s+(?P<amount>[0-9]+)\\s+(?P<merchant>[a-z]+)",
+                      "directionDefault": "DEBIT",
+                      "instrumentType": "BANK_ACCOUNT",
+                      "priority": 40,
+                      "version": 19,
+                      "isActive": true
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"reportId":"rep-123","status":"NEEDS_ADMIN_REVIEW","clientVerifyFailures":1,"deactivatedRuleKey":null}"""
+            )
+        )
+
+        val outcome = ruleRepository.syncRulesAndReprocess()
+        assertThat(outcome.resolvedUnparsedCount).isEqualTo(0)
+        assertThat(outcome.latestVersion).isEqualTo(19L)
+
+        val rulesReq = server.takeRequest()
+        assertThat(rulesReq.path).isEqualTo("/api/v1/rules?sinceVersion=18")
+
+        val verifyFailedReq = server.takeRequest()
+        assertThat(verifyFailedReq.path).isEqualTo("/api/v1/unparsed-reports/rep-123/verify-failed")
+        val verifyBody = verifyFailedReq.body.readUtf8()
+        assertThat(verifyBody).contains(""""clientRulesVersion":19""")
+        assertThat(verifyBody).contains(""""failureReason":"NO_MATCHING_RULE"""")
+
+        val afterVerify = db.unparsedSmsDao().getById(unparsedItem.id)!!
+        assertThat(afterVerify.verifyFailedAtRulesVersion).isEqualTo(19L)
+
+        // Calling reprocess again at same version 19 must NOT send a duplicate verify-failed call
+        reprocessUseCase()
+        assertThat(server.requestCount).isEqualTo(3)
+    }
+
+    @Test
+    fun lowConfidenceGenericDraftSubmitsMaskedFormatReport() = runTest {
+        val genericSms = RawSms(
+            sender = "AD-ONECARD",
+            body = "Rs.1,299.00 spent on Credit Card ending 9900 at Nykaa on 26-11-26",
+            receivedAtMillis = 1_732_630_020_000L
+        )
+        val summary = ingestUseCase(listOf(genericSms), "SMS_LIVE")
+        val draft = summary.createdDrafts.single()
+        assertThat(draft.parseConfidence).isEqualTo("LOW")
+
+        server.enqueue(
+            MockResponse().setResponseCode(202).setBody(
+                """{"reportId":"rep-low-1","status":"OPEN","occurrenceCount":1}"""
+            )
+        )
+
+        val res = expenseRepository.reportLowConfidenceDraftFormat(draft.id, "Rs.8,888.88 spent on Credit Card ending 0000 at Nykaa on 11-01-25")
+        assertThat(res.isSuccess).isTrue()
+
+        val req = server.takeRequest()
+        assertThat(req.path).isEqualTo("/api/v1/unparsed-reports")
+        assertThat(req.body.readUtf8()).contains(""""failureReason":"LOW_CONFIDENCE_GENERIC"""")
     }
 
     private suspend fun com.tracker.mvp.data.local.dao.UnparsedSmsDao.getAllForTest() =

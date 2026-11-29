@@ -4,6 +4,10 @@ server:
 spring:
   application:
     name: sms-expense-backend
+  config:
+    import:
+      - optional:file:.env[.properties]
+      - optional:file:backend/.env[.properties]
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/sms_expense_tracker}
     username: ${DB_USER:postgres}
@@ -40,7 +44,15 @@ app:
     password: ${ADMIN_PASSWORD:AdminPass123!}
     full-name: ${ADMIN_FULL_NAME:System Admin}
   ai:
-    enabled: false
+    enabled: ${AI_ENABLED:false}
+    auto-activate: ${AI_AUTO_ACTIVATE:false}
+    provider: ${AI_PROVIDER:gemini}
+    model: ${AI_MODEL:gemini-3.5-flash-lite}
+    api-key: ${AI_API_KEY:}
+    base-url: ${AI_BASE_URL:}
+    max-daily-calls: ${AI_MAX_DAILY_CALLS:100}
+    verify-failure-disable-threshold: ${AI_VERIFY_FAILURE_THRESHOLD:2}
+    timeout-seconds: ${AI_TIMEOUT_SECONDS:60}
 
 springdoc:
   swagger-ui:

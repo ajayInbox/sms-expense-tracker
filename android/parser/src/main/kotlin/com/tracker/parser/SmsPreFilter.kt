@@ -17,17 +17,20 @@ object SmsPreFilter {
     private val FAILED_PATTERN = Pattern.compile(
         "(?i)\\b(failed|declined|unsuccessful|could not be processed|insufficient balance|rejected|reversed)\\b"
     )
-    private val PROMO_PATTERN = Pattern.compile(
-        "(?i)\\b(statement is generated|min due|total due|pre-approved|apply now|cashback up to|offer valid|emi available|due on|kyc|click here)\\b"
+    private val STRICT_PROMO_PATTERN = Pattern.compile(
+        "(?i)\\b(statement is generated|min due|total due|pre-approved|apply now|cashback up to|offer valid|emi available)\\b"
+    )
+    private val SOFT_PROMO_PATTERN = Pattern.compile(
+        "(?i)\\b(due on|kyc|click here)\\b"
     )
     private val BALANCE_ENQUIRY_PATTERN = Pattern.compile(
         "(?i)\\b(available balance is|avail bal is)\\b"
     )
     private val CURRENCY_CUE_PATTERN = Pattern.compile(
-        "(?i)(?:(?:rs\\.?|inr|₹)\\s*|dear\\s+upi\\s+user.*?debited\\s+by\\s+)[0-9]"
+        "(?i)(?:(?:rs[:.]?|inr[:.]?|₹)\\s*|(?:debited|deducted|paid|spent|charged)\\s+(?:by|of|for)\\s+)[0-9]"
     )
     private val DEBIT_CUE_PATTERN = Pattern.compile(
-        "(?i)\\b(debited|spent|paid|sent|deducted|withdrawn|purchase|txn of|transferred)\\b"
+        "(?i)\\b(debited|spent|paid|sent|deducted|withdrawn|purchase|txn of|transferred|charged|used|auto-debited|autodebited|debit of|payment of)\\b"
     )
 
     fun evaluate(sender: String, body: String): PreFilterResult {
@@ -45,11 +48,14 @@ object SmsPreFilter {
         if (FAILED_PATTERN.matcher(body).find()) {
             return PreFilterResult.Ignored("FAILED_OR_DECLINED")
         }
-        if (PROMO_PATTERN.matcher(body).find()) {
+        if (STRICT_PROMO_PATTERN.matcher(body).find()) {
             return PreFilterResult.Ignored("PROMO_OR_REMINDER")
         }
 
         val hasDebitCue = DEBIT_CUE_PATTERN.matcher(body).find()
+        if (SOFT_PROMO_PATTERN.matcher(body).find() && !hasDebitCue) {
+            return PreFilterResult.Ignored("PROMO_OR_REMINDER")
+        }
         if (BALANCE_ENQUIRY_PATTERN.matcher(body).find() && !hasDebitCue) {
             return PreFilterResult.Ignored("BALANCE_ENQUIRY")
         }

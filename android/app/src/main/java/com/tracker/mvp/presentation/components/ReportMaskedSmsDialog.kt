@@ -25,28 +25,40 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.tracker.mvp.data.local.entity.LocalUnparsedSmsEntity
 import com.tracker.parser.SmsMasker
+
+data class ReportMaskedSmsTarget(
+    val id: String,
+    val sender: String,
+    val rawBody: String,
+    val maskedBody: String,
+    val isLowConfidenceDraft: Boolean = false
+)
 
 @Composable
 fun ReportMaskedSmsDialog(
-    unparsedSms: LocalUnparsedSmsEntity,
+    target: ReportMaskedSmsTarget,
     isSubmitting: Boolean,
     errorMessage: String?,
     onDismiss: () -> Unit,
     onSubmit: (maskedBody: String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    var maskedText by remember(unparsedSms.id) {
+    var maskedText by remember(target.id) {
         mutableStateOf(
-            unparsedSms.maskedBody.ifBlank { SmsMasker.mask(unparsedSms.rawBody) }
+            target.maskedBody.ifBlank { SmsMasker.mask(target.rawBody) }
         )
     }
     var copiedNotice by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        title = { Text("Report Masked SMS Format") },
+        title = {
+            Text(
+                if (target.isLowConfidenceDraft) "Report Low-Confidence Format"
+                else "Report Masked SMS Format"
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -60,7 +72,7 @@ fun ReportMaskedSmsDialog(
                     shape = MaterialTheme.shapes.small
                 ) {
                     Text(
-                        text = "Sender: ${unparsedSms.sender}",
+                        text = "Sender: ${target.sender}",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier
@@ -99,7 +111,7 @@ fun ReportMaskedSmsDialog(
                 ) {
                     OutlinedButton(
                         onClick = {
-                            clipboard.setText(AnnotatedString("${unparsedSms.sender}: $maskedText"))
+                            clipboard.setText(AnnotatedString("${target.sender}: $maskedText"))
                             copiedNotice = true
                         }
                     ) {

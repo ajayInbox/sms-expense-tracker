@@ -2,6 +2,8 @@ package com.tracker.mvp.data.local
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.tracker.mvp.data.local.dao.CategoryDao
 import com.tracker.mvp.data.local.dao.ExpenseDao
 import com.tracker.mvp.data.local.dao.MerchantRuleDao
@@ -21,7 +23,7 @@ import com.tracker.mvp.data.local.entity.LocalUnparsedSmsEntity
         LocalExpenseEntity::class,
         LocalUnparsedSmsEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -30,4 +32,14 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun parserRuleDao(): ParserRuleDao
     abstract fun expenseDao(): ExpenseDao
     abstract fun unparsedSmsDao(): UnparsedSmsDao
+
+    companion object {
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE unparsed_sms ADD COLUMN remote_report_id TEXT")
+                db.execSQL("ALTER TABLE unparsed_sms ADD COLUMN reported_at_rules_version INTEGER")
+                db.execSQL("ALTER TABLE unparsed_sms ADD COLUMN verify_failed_at_rules_version INTEGER")
+            }
+        }
+    }
 }

@@ -36,6 +36,27 @@ interface UnparsedSmsDao {
     @Query("UPDATE unparsed_sms SET status = :status, linked_expense_id = :linkedExpenseId WHERE id = :id")
     suspend fun updateStatus(id: String, status: String, linkedExpenseId: String? = null)
 
+    @Query(
+        """
+        UPDATE unparsed_sms
+        SET status = :status,
+            linked_expense_id = :linkedExpenseId,
+            remote_report_id = :remoteReportId,
+            reported_at_rules_version = :reportedAtRulesVersion
+        WHERE id = :id
+        """
+    )
+    suspend fun markReported(
+        id: String,
+        status: String,
+        linkedExpenseId: String?,
+        remoteReportId: String,
+        reportedAtRulesVersion: Long
+    )
+
+    @Query("UPDATE unparsed_sms SET verify_failed_at_rules_version = :rulesVersion WHERE id = :id")
+    suspend fun markVerifyFailedAtVersion(id: String, rulesVersion: Long)
+
     @Query("DELETE FROM unparsed_sms")
     suspend fun deleteAll()
 }

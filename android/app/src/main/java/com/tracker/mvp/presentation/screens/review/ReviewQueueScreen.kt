@@ -75,7 +75,9 @@ import com.tracker.mvp.presentation.components.CurrencyFormatter
 import com.tracker.mvp.presentation.components.ExpenseEditorBottomSheet
 import com.tracker.mvp.presentation.components.ExpenseEditorInitialState
 import com.tracker.mvp.presentation.components.ReportMaskedSmsDialog
+import com.tracker.mvp.presentation.components.ReportMaskedSmsTarget
 import com.tracker.mvp.presentation.theme.AppColors
+import com.tracker.parser.SmsMasker
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -98,7 +100,7 @@ fun ReviewQueueScreen(
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0=Pending, 1=Dismissed, 2=Unparsed
     var editorState by remember { mutableStateOf<ExpenseEditorInitialState?>(null) }
-    var reportingItem by remember { mutableStateOf<LocalUnparsedSmsEntity?>(null) }
+    var reportingTarget by remember { mutableStateOf<ReportMaskedSmsTarget?>(null) }
     var showSyncDurationSheet by remember { mutableStateOf(false) }
     var pendingSyncDaysBack by remember { mutableStateOf<Int?>(null) }
 
@@ -296,6 +298,20 @@ fun ReviewQueueScreen(
                             rawSmsBody = draft.rawSmsBody,
                             isDraft = true
                         )
+                    },
+                    onReportLowConfidence = { draft ->
+                        val sender = draft.rawSmsSender.orEmpty()
+                        val rawBody = draft.rawSmsBody.orEmpty()
+                        if (sender.isNotBlank() && rawBody.isNotBlank()) {
+                            viewModel.clearReportError()
+                            reportingTarget = ReportMaskedSmsTarget(
+                                id = draft.id,
+                                sender = sender,
+                                rawBody = rawBody,
+                                maskedBody = SmsMasker.mask(rawBody),
+                                isLowConfidenceDraft = true
+                            )
+                        }
                     }
                 )
 
@@ -321,7 +337,13 @@ fun ReviewQueueScreen(
                     },
                     onReportFormat = { item ->
                         viewModel.clearReportError()
-                        reportingItem = item
+                        reportingTarget = ReportMaskedSmsTarget(
+                            id = item.id,
+                            sender = item.sender,
+                            rawBody = item.rawBody,
+                            maskedBody = item.maskedBody,
+                            isLowConfidenceDraft = false
+                        )
                     }
                 )
             }
@@ -356,18 +378,23 @@ fun ReviewQueueScreen(
         )
     }
 
-    reportingItem?.let { item ->
+    reportingTarget?.let { target ->
         ReportMaskedSmsDialog(
-            unparsedSms = item,
+            target = target,
             isSubmitting = uiState.isReporting,
             errorMessage = uiState.reportError,
-            onDismiss = { reportingItem = null },
+            onDismiss = { reportingTarget = null },
             onSubmit = { maskedBody ->
-                viewModel.submitMaskedReport(item.id, maskedBody) {
-                    reportingItem = null
+                val onSuccess: () -> Unit = {
+                    reportingTarget = null
                     scope.launch {
                         snackbarHostState.showSnackbar("Masked template submitted")
                     }
+                }
+                if (target.isLowConfidenceDraft) {
+                    viewModel.submitDraftMaskedReport(target.id, maskedBody, onSuccess)
+                } else {
+                    viewModel.submitMaskedReport(target.id, maskedBody, onSuccess)
                 }
             }
         )
@@ -425,7 +452,8 @@ private fun DraftsList(
     onConfirmAllHigh: () -> Unit,
     onConfirm: (LocalExpenseEntity) -> Unit,
     onIgnore: (LocalExpenseEntity) -> Unit,
-    onEdit: (LocalExpenseEntity) -> Unit
+    onEdit: (LocalExpenseEntity) -> Unit,
+    onReportLowConfidence: (LocalExpenseEntity) -> Unit
 ) {
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
@@ -473,7 +501,8 @@ private fun DraftsList(
                     category = categoryMap[draft.categoryId],
                     onConfirm = { onConfirm(draft) },
                     onIgnore = { onIgnore(draft) },
-                    onEdit = { onEdit(draft) }
+                    onEdit = { onEdit(draft) },
+                    onReportLowConfidence = { onReportLowConfidence(draft) }
                 )
             }
         }
@@ -486,7 +515,8 @@ private fun DraftCard(
     category: LocalCategoryEntity?,
     onConfirm: () -> Unit,
     onIgnore: () -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onReportLowConfidence: () -> Unit
 ) {
     var expandedSms by remember(draft.id) { mutableStateOf(false) }
     val catColor = CategoryIconMapper.colorFor(category?.colorHex ?: "#94A3B8")
@@ -544,7 +574,7 @@ private fun DraftCard(
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "Draft",
+                                text = if (draft.parseConfidence == "LOW") "Low Confidence" else "Draft",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AppColors.OnSecondaryFixedVariant,
                                 fontWeight = FontWeight.SemiBold
@@ -698,6 +728,17 @@ private fun DraftCard(
                     Icon(Icons.Rounded.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Confirm Expense", fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (draft.parseConfidence == "LOW" && !draft.rawSmsSender.isNullOrBlank() && !draft.rawSmsBody.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onReportLowConfidence) {
+                        Text("Report SMS Format for Better Rule")
+                    }
                 }
             }
         }

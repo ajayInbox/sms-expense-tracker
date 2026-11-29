@@ -14,5 +14,8 @@ sealed interface ParseResult {
 
     data class Ignored(val reason: String) : ParseResult
 
-    data class Unparsed(val reason: String) : ParseResult
+    data class Unparsed(
+        val reason: String,
+        val failedRuleKey: String? = null
+    ) : ParseResult
 }

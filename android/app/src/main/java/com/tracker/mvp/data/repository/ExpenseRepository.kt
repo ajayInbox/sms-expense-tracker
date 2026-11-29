@@ -200,7 +200,7 @@ class ExpenseRepository @Inject constructor(
             ?: return Result.failure(IllegalStateException("Unparsed SMS not found"))
         val rulesVersion = syncPreferences.snapshot().localRulesVersion
         return runCatching {
-            apiService.submitUnparsedReport(
+            val response = apiService.submitUnparsedReport(
                 SubmitUnparsedReportRequestDto(
                     senderHeader = item.sender,
                     maskedBody = maskedBody.trim(),
@@ -208,7 +208,31 @@ class ExpenseRepository @Inject constructor(
                     clientRulesVersion = rulesVersion
                 )
             )
-            unparsedSmsDao.updateStatus(unparsedId, UnparsedSmsStatus.REPORTED, item.linkedExpenseId)
+            unparsedSmsDao.markReported(
+                id = unparsedId,
+                status = UnparsedSmsStatus.REPORTED,
+                linkedExpenseId = item.linkedExpenseId,
+                remoteReportId = response.reportId,
+                reportedAtRulesVersion = rulesVersion
+            )
+        }
+    }
+
+    suspend fun reportLowConfidenceDraftFormat(expenseId: String, maskedBody: String): Result<Unit> {
+        val draft = expenseDao.getById(expenseId)
+            ?: return Result.failure(IllegalStateException("Draft expense not found"))
+        val sender = draft.rawSmsSender?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Draft SMS sender is unavailable"))
+        val rulesVersion = syncPreferences.snapshot().localRulesVersion
+        return runCatching {
+            apiService.submitUnparsedReport(
+                SubmitUnparsedReportRequestDto(
+                    senderHeader = sender,
+                    maskedBody = maskedBody.trim(),
+                    failureReason = "LOW_CONFIDENCE_GENERIC",
+                    clientRulesVersion = rulesVersion
+                )
+            )
         }
     }
 

@@ -10,7 +10,7 @@ import java.util.Optional;
 public class DisabledRuleSuggestionProvider implements RuleSuggestionProvider {
 
     @Override
-    public Optional<CandidateRuleDto> suggestRule(String senderHeader, String maskedBody) {
+    public Optional<CandidateRuleDto> suggestRule(RuleSuggestionContext context) {
         return Optional.empty();
     }
 }

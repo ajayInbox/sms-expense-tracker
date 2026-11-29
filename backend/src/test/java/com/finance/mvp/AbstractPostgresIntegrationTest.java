@@ -25,6 +25,7 @@ public abstract class AbstractPostgresIntegrationTest {
     @BeforeEach
     void cleanDatabase() {
         // Order respects FK constraints: children first, then parents.
+        cleanupJdbcTemplate.execute("UPDATE parser_rules SET source_report_id = NULL WHERE source_report_id IS NOT NULL");
         cleanupJdbcTemplate.execute("DELETE FROM unparsed_sms_reports WHERE resolved_rule_key IS NOT NULL");
         cleanupJdbcTemplate.execute(
             "DELETE FROM parser_rules WHERE rule_key NOT IN (" +
@@ -36,6 +37,8 @@ public abstract class AbstractPostgresIntegrationTest {
             "'axis_account_debit_v1','generic_card_spent_v1','generic_debit_fallback_v1')"
         );
         cleanupJdbcTemplate.execute("DELETE FROM unparsed_sms_reports");
+        cleanupJdbcTemplate.execute("DELETE FROM ai_report_usage");
+        cleanupJdbcTemplate.execute("DELETE FROM ai_global_usage");
         cleanupJdbcTemplate.execute("TRUNCATE expenses CASCADE");
         cleanupJdbcTemplate.execute("DELETE FROM merchant_category_rules WHERE user_id IS NOT NULL");
         cleanupJdbcTemplate.execute("TRUNCATE refresh_tokens CASCADE");

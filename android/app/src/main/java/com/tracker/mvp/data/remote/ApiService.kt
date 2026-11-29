@@ -17,6 +17,8 @@ import com.tracker.mvp.data.remote.dto.RegisterRequestDto
 import com.tracker.mvp.data.remote.dto.RulesSyncResponseDto
 import com.tracker.mvp.data.remote.dto.SubmitUnparsedReportRequestDto
 import com.tracker.mvp.data.remote.dto.SubmitUnparsedReportResponseDto
+import com.tracker.mvp.data.remote.dto.VerifyFailedRequestDto
+import com.tracker.mvp.data.remote.dto.VerifyFailedResponseDto
 import retrofit2.Call
 import retrofit2.Response
 import retrofit2.http.Body
@@ -81,4 +83,10 @@ interface ApiService {
     suspend fun submitUnparsedReport(
         @Body request: SubmitUnparsedReportRequestDto
     ): SubmitUnparsedReportResponseDto
+
+    @POST("api/v1/unparsed-reports/{id}/verify-failed")
+    suspend fun reportVerifyFailed(
+        @Path("id") reportId: String,
+        @Body request: VerifyFailedRequestDto
+    ): VerifyFailedResponseDto
 }

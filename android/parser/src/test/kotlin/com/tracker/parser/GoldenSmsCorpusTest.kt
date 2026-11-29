@@ -70,6 +70,30 @@ class GoldenSmsCorpusTest {
     }
 
     @Test
+    fun `preFilter passes charged used and fraud-footer click-here debit alerts`() {
+        assertThat(
+            SmsPreFilter.evaluate(
+                "AD-HDFCBK",
+                "Your HDFC Card XX4821 was charged Rs.499.00 at Netflix. Not you? Click here to block."
+            )
+        ).isEqualTo(SmsPreFilter.PreFilterResult.Pass)
+
+        assertThat(
+            SmsPreFilter.evaluate(
+                "VM-KOTAKB",
+                "Kotak A/c X0000 debited by 245.00 on 26-11-26 at Swiggy"
+            )
+        ).isEqualTo(SmsPreFilter.PreFilterResult.Pass)
+
+        assertThat(
+            SmsPreFilter.evaluate(
+                "VM-ICICIB",
+                "ICICI Card XX1234 used for INR 1,299.00 at Uber"
+            )
+        ).isEqualTo(SmsPreFilter.PreFilterResult.Pass)
+    }
+
+    @Test
     fun `amount parser rejects zero negative and overflow amounts`() {
         assertThat(AmountParser.parseToPaise("0")).isNull()
         assertThat(AmountParser.parseToPaise("0.00")).isNull()

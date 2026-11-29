@@ -2,6 +2,7 @@ package com.finance.mvp.rules;
 
 import com.finance.mvp.rules.RuleEnums.InstrumentType;
 import com.finance.mvp.rules.RuleEnums.ReportStatus;
+import com.finance.mvp.rules.RuleEnums.RuleSource;
 import com.finance.mvp.rules.RuleEnums.RuleTier;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -26,7 +27,8 @@ public final class RuleDtos {
         InstrumentType instrumentType,
         int priority,
         long version,
-        boolean isActive
+        boolean isActive,
+        RuleSource ruleSource
     ) {
         public static ParserRuleDto from(ParserRuleEntity entity) {
             return new ParserRuleDto(
@@ -39,7 +41,8 @@ public final class RuleDtos {
                 entity.getInstrumentType(),
                 entity.getPriority(),
                 entity.getVersion(),
-                entity.isActive()
+                entity.isActive(),
+                entity.getRuleSource()
             );
         }
     }
@@ -52,7 +55,7 @@ public final class RuleDtos {
 
     public record SubmitUnparsedReportRequest(
         @NotBlank @Size(max = 64) String senderHeader,
-        @NotBlank String maskedBody,
+        @NotBlank @Size(max = 600) String maskedBody,
         @NotBlank @Size(max = 64) String failureReason,
         long clientRulesVersion
     ) {
@@ -62,6 +65,43 @@ public final class RuleDtos {
         UUID reportId,
         ReportStatus status,
         int occurrenceCount
+    ) {
+    }
+
+    public record VerifyFailedRequest(
+        @Size(max = 80) String ruleKey,
+        long clientRulesVersion,
+        @NotBlank @Size(max = 64) String failureReason
+    ) {
+    }
+
+    public record VerifyFailedResponse(
+        UUID reportId,
+        ReportStatus status,
+        int clientVerifyFailures,
+        String deactivatedRuleKey
+    ) {
+    }
+
+    public record AiCandidatePreview(
+        String ruleKey,
+        String bankName,
+        RuleTier tier,
+        String senderPattern,
+        String bodyPattern,
+        String directionDefault,
+        InstrumentType instrumentType,
+        int priority,
+        String rationale,
+        boolean validRe2,
+        boolean sampleMatched,
+        boolean syntheticVariantsPassed,
+        String extractedAmount,
+        String extractedMerchant,
+        String extractedLast4,
+        int negativeMatchCount,
+        int positiveRegressionCount,
+        String validationError
     ) {
     }
 
@@ -76,7 +116,11 @@ public final class RuleDtos {
         ReportStatus status,
         String resolvedRuleKey,
         Instant firstReportedAt,
-        Instant lastReportedAt
+        Instant lastReportedAt,
+        int aiAttempts,
+        String aiLastError,
+        AiCandidatePreview aiCandidate,
+        int clientVerifyFailures
     ) {
         public static UnparsedReportDto from(UnparsedSmsReportEntity entity) {
             return new UnparsedReportDto(
@@ -90,7 +134,11 @@ public final class RuleDtos {
                 entity.getStatus(),
                 entity.getResolvedRuleKey(),
                 entity.getFirstReportedAt(),
-                entity.getLastReportedAt()
+                entity.getLastReportedAt(),
+                entity.getAiAttempts(),
+                entity.getAiLastError(),
+                entity.getAiCandidateJson(),
+                entity.getClientVerifyFailures()
             );
         }
     }

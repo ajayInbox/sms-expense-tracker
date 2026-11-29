@@ -37,6 +37,12 @@ data class LocalUnparsedSmsEntity(
     val status: String = UnparsedSmsStatus.PENDING,
     @ColumnInfo(name = "linked_expense_id")
     val linkedExpenseId: String? = null,
+    @ColumnInfo(name = "remote_report_id")
+    val remoteReportId: String? = null,
+    @ColumnInfo(name = "reported_at_rules_version")
+    val reportedAtRulesVersion: Long? = null,
+    @ColumnInfo(name = "verify_failed_at_rules_version")
+    val verifyFailedAtRulesVersion: Long? = null,
     @ColumnInfo(name = "created_at_epoch_ms")
     val createdAtEpochMs: Long
 )

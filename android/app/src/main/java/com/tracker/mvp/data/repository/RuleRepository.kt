@@ -75,7 +75,7 @@ class RuleRepository @Inject constructor(
         val effectiveVersion = maxOf(sinceVersion, response.latestVersion)
         syncPreferences.setLocalRulesVersion(effectiveVersion)
 
-        val resolvedCount = if (validEntities.isNotEmpty()) {
+        val resolvedCount = if (validEntities.isNotEmpty() || effectiveVersion > sinceVersion) {
             reprocessUnparsedUseCase()
         } else {
             0

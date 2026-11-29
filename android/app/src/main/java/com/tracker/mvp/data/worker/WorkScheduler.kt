@@ -57,6 +57,15 @@ class WorkScheduler @Inject constructor(
         return request.id
     }
 
+    fun enqueueDelayedRuleSync(delaySeconds: Long = 12L): UUID {
+        val request = OneTimeWorkRequestBuilder<RuleSyncWorker>()
+            .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        workManager.enqueueUniqueWork(UNIQUE_DELAYED_RULE_SYNC, ExistingWorkPolicy.REPLACE, request)
+        return request.id
+    }
+
     fun enqueueExpenseSync(): UUID {
         val request = OneTimeWorkRequestBuilder<ExpenseSyncWorker>()
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
@@ -85,6 +94,7 @@ class WorkScheduler @Inject constructor(
         private const val UNIQUE_PERIODIC_RULE_SYNC = "periodic_rule_sync"
         private const val UNIQUE_PERIODIC_EXPENSE_SYNC = "periodic_expense_sync"
         private const val UNIQUE_ONE_TIME_RULE_SYNC = "one_time_rule_sync"
+        private const val UNIQUE_DELAYED_RULE_SYNC = "delayed_rule_sync"
         private const val UNIQUE_ONE_TIME_EXPENSE_SYNC = "one_time_expense_sync"
         private const val UNIQUE_ONE_TIME_INBOX_SYNC = "one_time_inbox_sync"
     }
