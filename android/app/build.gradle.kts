@@ -56,6 +56,9 @@ android {
                 storePassword = getConfigValue("SIGNING_STORE_PASSWORD")
                 keyAlias = getConfigValue("SIGNING_KEY_ALIAS")
                 keyPassword = getConfigValue("SIGNING_KEY_PASSWORD")
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
