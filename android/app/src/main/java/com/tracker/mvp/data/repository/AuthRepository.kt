@@ -13,6 +13,7 @@ import com.tracker.mvp.data.remote.dto.ApiErrorDto
 import com.tracker.mvp.data.remote.dto.LoginRequestDto
 import com.tracker.mvp.data.remote.dto.LogoutRequestDto
 import com.tracker.mvp.data.remote.dto.RegisterRequestDto
+import com.tracker.mvp.data.worker.WorkScheduler
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.json.Json
@@ -30,6 +31,7 @@ class AuthRepository @Inject constructor(
     private val categoryDao: CategoryDao,
     private val merchantRuleDao: MerchantRuleDao,
     private val databaseSeeder: DatabaseSeeder,
+    private val workScheduler: WorkScheduler,
     private val json: Json
 ) {
     val sessionFlow: StateFlow<StoredSession?> = tokenStorage.sessionFlow
@@ -49,6 +51,7 @@ class AuthRepository @Inject constructor(
             )
             databaseSeeder.ensureSeeded()
             tokenStorage.saveSession(session)
+            workScheduler.schedulePeriodicSync()
             session
         }
     }
@@ -65,6 +68,7 @@ class AuthRepository @Inject constructor(
             )
             databaseSeeder.ensureSeeded()
             tokenStorage.saveSession(session)
+            workScheduler.schedulePeriodicSync()
             session
         }
     }
@@ -77,6 +81,7 @@ class AuthRepository @Inject constructor(
             runCatching { apiService.logout(LogoutRequestDto(refreshToken)) }
         }
         tokenStorage.clear(emitExpired = false)
+        workScheduler.cancelAllUserWorkAndAwait()
         expenseDao.deleteAll()
         unparsedSmsDao.deleteAll()
         categoryDao.deleteAllUserCategories()

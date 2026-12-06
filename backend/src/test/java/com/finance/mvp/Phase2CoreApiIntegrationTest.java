@@ -553,4 +553,97 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
             "SELECT status FROM unparsed_sms_reports WHERE id = ?", String.class, reportId);
         assertThat(reportStatus).isEqualTo(ReportStatus.RULE_CREATED.name());
     }
+
+    @Test
+    void incrementalExpenseSyncUsesKeysetCursorWithoutSkippingTiedUpdatedAtRows() {
+        HttpHeaders userHeaders = registerAndAuthUser();
+
+        // Batch-insert 5 items in a single transaction so all share the exact same PostgreSQL NOW() updated_at
+        List<ExpenseBatchItemRequest> items = new ArrayList<>();
+        for (int i = 0; i < 5; i++) {
+            items.add(new ExpenseBatchItemRequest(
+                UUID.randomUUID(),
+                "fp_keyset_" + i,
+                ExpenseStatus.CONFIRMED,
+                ExpenseSource.SMS_LIVE,
+                10_000L + i * 100L,
+                "INR",
+                ExpenseDirection.DEBIT,
+                "Merchant " + i,
+                "UPI",
+                null,
+                "cat_food",
+                Instant.parse("2026-11-26T10:00:00Z").plusSeconds(i * 60L),
+                "hdfc_upi_debit_v1",
+                ParseConfidence.HIGH,
+                null
+            ));
+        }
+        ResponseEntity<ExpenseBatchResponse> batchResp = restTemplate.exchange(
+            "/api/v1/expenses/batch",
+            HttpMethod.POST,
+            new HttpEntity<>(new ExpenseBatchRequest(items), userHeaders),
+            ExpenseBatchResponse.class
+        );
+        assertThat(batchResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(batchResp.getBody().createdIds()).hasSize(5);
+
+        // Paginate with size=2 using keyset cursor (updatedSince + afterId)
+        List<UUID> pulledIds = new ArrayList<>();
+        String nextUpdatedSince = "1970-01-01T00:00:00Z";
+        String nextAfterId = null;
+        UUID patchedItemId = null;
+        int pages = 0;
+        while (true) {
+            String url = "/api/v1/expenses?updatedSince=" + nextUpdatedSince + "&size=2"
+                + (nextAfterId != null ? "&afterId=" + nextAfterId : "");
+            ResponseEntity<PageResponse<ExpenseDto>> pageResp = restTemplate.exchange(
+                url,
+                HttpMethod.GET,
+                new HttpEntity<>(userHeaders),
+                new ParameterizedTypeReference<>() {}
+            );
+            assertThat(pageResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+            PageResponse<ExpenseDto> body = pageResp.getBody();
+            assertThat(body).isNotNull();
+            pages++;
+
+            // Simulate concurrent update on first page item while still paginating remaining pages
+            if (pages == 1) {
+                patchedItemId = body.items().get(0).id();
+                restTemplate.exchange(
+                    "/api/v1/expenses/" + patchedItemId,
+                    HttpMethod.PATCH,
+                    new HttpEntity<>(new PatchExpenseRequest(null, null, null, "Updated Merchant 0", null, null, null, null, null, null), userHeaders),
+                    ExpenseDto.class
+                );
+            }
+
+            body.items().forEach(e -> pulledIds.add(e.id()));
+            assertThat(body.nextCursor()).contains("|");
+            String[] parts = body.nextCursor().split("\\|");
+            nextUpdatedSince = parts[0];
+            nextAfterId = parts[1];
+            if (!body.hasMore()) {
+                break;
+            }
+        }
+
+        // All 5 items must be retrieved cleanly (even with identical updated_at and concurrent PATCH on page 1)
+        assertThat(pulledIds).containsAll(items.stream().map(ExpenseBatchItemRequest::id).toList());
+        assertThat(pages).isEqualTo(3);
+
+        // Next incremental poll with final cursor returns empty and preserves updatedSince in serverTime
+        ResponseEntity<PageResponse<ExpenseDto>> emptyFollowup = restTemplate.exchange(
+            "/api/v1/expenses?updatedSince=" + nextUpdatedSince + "&afterId=" + nextAfterId + "&size=2",
+            HttpMethod.GET,
+            new HttpEntity<>(userHeaders),
+            new ParameterizedTypeReference<>() {}
+        );
+        assertThat(emptyFollowup.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(emptyFollowup.getBody().items()).isEmpty();
+        assertThat(emptyFollowup.getBody().hasMore()).isFalse();
+        assertThat(emptyFollowup.getBody().nextCursor()).isNull();
+        assertThat(emptyFollowup.getBody().serverTime()).isEqualTo(Instant.parse(nextUpdatedSince));
+    }
 }

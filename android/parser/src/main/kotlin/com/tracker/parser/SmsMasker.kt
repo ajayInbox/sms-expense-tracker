@@ -7,6 +7,10 @@ object SmsMasker {
     private val ACCOUNT_MASK_REGEX = Regex("(?i)(x{2,}|\\*{2,}|\\bx)(\\d{3,4})\\b")
     private val LONG_DIGITS_REGEX = Regex("(\\+91[-\\s]?)?(\\d{7,})")
     private val AMOUNT_REGEX = Regex("(?i)((?:rs\\.?|inr|₹)\\s*)([0-9,]+(?:\\.[0-9]{1,2})?)")
+    private val SUFFIX_AMOUNT_REGEX = Regex("(?i)(?<![0-9,])([0-9,]+(?:\\.[0-9]{1,2})?)(\\s*(?:(?:rs\\.?|inr)\\b|₹))")
+    private val VERB_AMOUNT_REGEX = Regex(
+        "(?i)\\b((?:debited|credited|deducted|paid|spent|charged|withdrawn|transferred|sent|txn(?:\\s+of)?|amt|amount)(?:\\s*[:\\-]\\s*|\\s+(?:(?:by|of|for)\\s+)?))([0-9,]+(?:\\.[0-9]{1,2})?)(?![0-9/:-]|\\.[0-9])"
+    )
     private val DATE_MMM_YYYY_REGEX = Regex("(?i)\\b\\d{1,2}-(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-\\d{4}\\b")
     private val DATE_MMM_YY_REGEX = Regex("(?i)\\b\\d{1,2}-(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)-\\d{2}\\b")
     private val DATE_NUM_SLASH_YYYY_REGEX = Regex("\\b\\d{1,2}/\\d{1,2}/\\d{4}\\b")
@@ -42,12 +46,9 @@ object SmsMasker {
         }
 
         // 5. Currency amounts preserving commas and decimal structure
-        result = AMOUNT_REGEX.replace(result) { match ->
-            val prefix = match.groupValues[1]
-            val numericPart = match.groupValues[2]
-            val masked = numericPart.map { ch -> if (ch.isDigit()) '8' else ch }.joinToString("")
-            prefix + masked
-        }
+        result = maskAmounts(result, AMOUNT_REGEX, prefixGroup = 1, numberGroup = 2, suffixGroup = null)
+        result = maskAmounts(result, SUFFIX_AMOUNT_REGEX, prefixGroup = null, numberGroup = 1, suffixGroup = 2)
+        result = maskAmounts(result, VERB_AMOUNT_REGEX, prefixGroup = 1, numberGroup = 2, suffixGroup = null)
 
         // 6. Dates
         result = DATE_MMM_YYYY_REGEX.replace(result, "11-Jan-2025")
@@ -63,5 +64,21 @@ object SmsMasker {
         }
 
         return result
+    }
+
+    private fun maskAmounts(
+        input: String,
+        regex: Regex,
+        prefixGroup: Int?,
+        numberGroup: Int,
+        suffixGroup: Int?
+    ): String {
+        return regex.replace(input) { match ->
+            val prefix = prefixGroup?.let { match.groupValues[it] }.orEmpty()
+            val suffix = suffixGroup?.let { match.groupValues[it] }.orEmpty()
+            val numericPart = match.groupValues[numberGroup]
+            val masked = numericPart.map { ch -> if (ch.isDigit()) '8' else ch }.joinToString("")
+            prefix + masked + suffix
+        }
     }
 }

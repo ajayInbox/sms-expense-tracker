@@ -411,7 +411,8 @@ fun AllTransactionsScreen(
                                                     notes = expense.notes.orEmpty(),
                                                     rawSmsSender = expense.rawSmsSender,
                                                     rawSmsBody = expense.rawSmsBody,
-                                                    isDraft = false
+                                                    isDraft = false,
+                                                    syncError = expense.syncError
                                                 )
                                             }
                                         )

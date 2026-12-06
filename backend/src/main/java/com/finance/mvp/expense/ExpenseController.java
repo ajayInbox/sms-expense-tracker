@@ -45,6 +45,8 @@ public class ExpenseController {
     public PageResponse<ExpenseDto> listExpenses(
         @AuthenticationPrincipal AuthenticatedUser user,
         @RequestParam(required = false) Instant updatedSince,
+        @RequestParam(required = false) UUID afterId,
+        @RequestParam(required = false) String cursor,
         @RequestParam(required = false) String month,
         @RequestParam(required = false) ExpenseStatus status,
         @RequestParam(required = false) String categoryId,
@@ -52,7 +54,7 @@ public class ExpenseController {
         @RequestParam(defaultValue = "0") int page,
         @RequestParam(defaultValue = "100") int size
     ) {
-        return expenseService.listExpenses(user, updatedSince, month, status, categoryId, includeDeleted, page, size);
+        return expenseService.listExpenses(user, updatedSince, afterId, cursor, month, status, categoryId, includeDeleted, page, size);
     }
 
     @PatchMapping("/{id}")

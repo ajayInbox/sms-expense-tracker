@@ -21,6 +21,7 @@ private val Context.syncDataStore: DataStore<Preferences> by preferencesDataStor
 data class SyncPrefsSnapshot(
     val lastInboxSyncEpochMs: Long = 0L,
     val lastExpensePullIso: String? = null,
+    val lastExpensePullAfterId: String? = null,
     val localRulesVersion: Long = 0L,
     val onboardingCompleted: Boolean = false,
     val lastScanScannedCount: Int = 0,
@@ -40,6 +41,7 @@ class SyncPreferences @Inject constructor(
         SyncPrefsSnapshot(
             lastInboxSyncEpochMs = prefs[LAST_INBOX_SYNC_EPOCH_MS] ?: 0L,
             lastExpensePullIso = prefs[LAST_EXPENSE_PULL_ISO],
+            lastExpensePullAfterId = prefs[LAST_EXPENSE_PULL_AFTER_ID],
             localRulesVersion = prefs[LOCAL_RULES_VERSION] ?: 0L,
             onboardingCompleted = prefs[ONBOARDING_COMPLETED] ?: false,
             lastScanScannedCount = prefs[LAST_SCAN_SCANNED] ?: 0,
@@ -62,9 +64,15 @@ class SyncPreferences @Inject constructor(
     }
 
     suspend fun setLastExpensePullIso(iso: String?) {
+        setLastExpensePullCursor(iso, null)
+    }
+
+    suspend fun setLastExpensePullCursor(iso: String?, afterId: String?) {
         dataStore.edit { prefs ->
             if (iso == null) prefs.remove(LAST_EXPENSE_PULL_ISO)
             else prefs[LAST_EXPENSE_PULL_ISO] = iso
+            if (afterId == null) prefs.remove(LAST_EXPENSE_PULL_AFTER_ID)
+            else prefs[LAST_EXPENSE_PULL_AFTER_ID] = afterId
         }
     }
 
@@ -95,6 +103,7 @@ class SyncPreferences @Inject constructor(
     suspend fun resetUserSyncCursors() {
         dataStore.edit { prefs ->
             prefs.remove(LAST_EXPENSE_PULL_ISO)
+            prefs.remove(LAST_EXPENSE_PULL_AFTER_ID)
             prefs.remove(LAST_INBOX_SYNC_EPOCH_MS)
             prefs.remove(LAST_SCAN_SCANNED)
             prefs.remove(LAST_SCAN_DRAFTS)
@@ -105,6 +114,7 @@ class SyncPreferences @Inject constructor(
     companion object {
         private val LAST_INBOX_SYNC_EPOCH_MS = longPreferencesKey("last_inbox_sync_epoch_ms")
         private val LAST_EXPENSE_PULL_ISO = stringPreferencesKey("last_expense_pull_iso")
+        private val LAST_EXPENSE_PULL_AFTER_ID = stringPreferencesKey("last_expense_pull_after_id")
         private val LOCAL_RULES_VERSION = longPreferencesKey("local_rules_version")
         private val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
         private val LAST_SCAN_SCANNED = intPreferencesKey("last_scan_scanned_count")

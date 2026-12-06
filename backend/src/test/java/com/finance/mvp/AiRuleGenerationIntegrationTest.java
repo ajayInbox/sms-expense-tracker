@@ -19,6 +19,8 @@ import com.finance.mvp.rules.RuleEnums.RuleSource;
 import com.finance.mvp.rules.RuleEnums.RuleTier;
 import com.finance.mvp.rules.RuleSuggestionProvider;
 import com.finance.mvp.rules.RuleSuggestionProvider.CandidateRuleDto;
+import com.finance.mvp.rules.RuleSuggestionProvider.InvalidAiCandidateException;
+import com.finance.mvp.rules.RuleSuggestionProvider.RuleSuggestionContext;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.client.TestRestTemplate;
@@ -40,6 +42,8 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @TestPropertySource(properties = {
@@ -259,6 +263,57 @@ class AiRuleGenerationIntegrationTest extends AbstractPostgresIntegrationTest {
             );
             assertThat(status).isEqualTo(ReportStatus.AI_RULE_ACTIVE.name());
         });
+    }
+
+    @Test
+    void retriesWithPreviousErrorWhenAttempt1ThrowsInvalidCandidateException() {
+        HttpHeaders userHeaders = registerAndAuthUser();
+
+        String masked = "Kotak debitcard Rs.8,888.88 from A/c XX0000 at Store on 11-Jan-25 Ref 999999999999";
+        String bodyPattern = "(?i)kotak\\s+debitcard\\s+(?:rs\\.?|inr|₹)\\s*(?P<amount>[0-9,]+(?:\\.[0-9]{1,2})?)\\s+from\\s+a/c\\s+(?:x+|\\*+)(?P<last4>\\d{4})\\s+at\\s+(?P<merchant>[a-z0-9._-]+)";
+
+        when(ruleSuggestionProvider.suggestRule(any()))
+            .thenThrow(new InvalidAiCandidateException("Invalid instrumentType 'DEBIT_CARD'; expected one of [BANK_ACCOUNT, CREDIT_CARD, UPI, WALLET]"))
+            .thenReturn(Optional.of(
+                new CandidateRuleDto(
+                    "kotak_debitcard_retry_v1",
+                    "KOTAK",
+                    RuleTier.BANK_TEMPLATE,
+                    "(?i).*KOTAK.*",
+                    bodyPattern,
+                    "DEBIT",
+                    InstrumentType.BANK_ACCOUNT,
+                    40,
+                    "Fixed enum on retry"
+                )
+            ));
+
+        ResponseEntity<SubmitUnparsedReportResponse> submitResp = restTemplate.exchange(
+            "/api/v1/unparsed-reports",
+            HttpMethod.POST,
+            new HttpEntity<>(new SubmitUnparsedReportRequest("JD-KOTAKB-S", masked, "NO_MATCHING_RULE", 18L), userHeaders),
+            SubmitUnparsedReportResponse.class
+        );
+        assertThat(submitResp.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        UUID reportId = submitResp.getBody().reportId();
+
+        awaitUntil(Duration.ofSeconds(10), () -> {
+            String status = jdbcTemplate.queryForObject(
+                "SELECT status FROM unparsed_sms_reports WHERE id = ?", String.class, reportId
+            );
+            assertThat(status).isEqualTo(ReportStatus.AI_RULE_ACTIVE.name());
+        });
+
+        Integer attempts = jdbcTemplate.queryForObject(
+            "SELECT ai_attempts FROM unparsed_sms_reports WHERE id = ?", Integer.class, reportId
+        );
+        assertThat(attempts).isEqualTo(2);
+
+        org.mockito.ArgumentCaptor<RuleSuggestionContext> ctxCaptor = org.mockito.ArgumentCaptor.forClass(RuleSuggestionContext.class);
+        verify(ruleSuggestionProvider, times(2)).suggestRule(ctxCaptor.capture());
+        List<RuleSuggestionContext> calls = ctxCaptor.getAllValues();
+        assertThat(calls.get(0).previousCandidateError()).isNull();
+        assertThat(calls.get(1).previousCandidateError()).contains("DEBIT_CARD");
     }
 
     @Test

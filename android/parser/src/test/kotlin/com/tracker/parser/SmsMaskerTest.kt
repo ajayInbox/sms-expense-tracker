@@ -51,4 +51,27 @@ class SmsMaskerTest {
         assertThat(masked).doesNotContain("9876543210")
         assertThat(masked).contains("SMS BLOCK 0000 to +919999999999.")
     }
+
+    @Test
+    fun `masks unprefixed amounts after verbs and before trailing currency tokens`() {
+        val verbMsg = "Your A/c XX4821 debited by 500.00 on 26-11-26. Also spent 1,299 at Amazon and charged 250.50."
+        val maskedVerb = SmsMasker.mask(verbMsg)
+
+        assertThat(maskedVerb).doesNotContain("500.00")
+        assertThat(maskedVerb).doesNotContain("1,299")
+        assertThat(maskedVerb).doesNotContain("250.50")
+        assertThat(maskedVerb).contains("debited by 888.88")
+        assertThat(maskedVerb).contains("spent 8,888")
+        assertThat(maskedVerb).contains("charged 888.88.")
+        assertThat(maskedVerb).contains("11-01-25")
+
+        val suffixMsg = "500.00 INR debited from A/c XX4821; 1,250 Rs. paid at Swiggy on 26/11/2026."
+        val maskedSuffix = SmsMasker.mask(suffixMsg)
+
+        assertThat(maskedSuffix).doesNotContain("500.00")
+        assertThat(maskedSuffix).doesNotContain("1,250")
+        assertThat(maskedSuffix).contains("888.88 INR debited")
+        assertThat(maskedSuffix).contains("8,888 Rs. paid")
+        assertThat(maskedSuffix).contains("11/01/2025")
+    }
 }

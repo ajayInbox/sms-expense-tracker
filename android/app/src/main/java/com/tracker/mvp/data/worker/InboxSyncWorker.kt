@@ -9,6 +9,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.tracker.mvp.data.local.prefs.SyncPreferences
+import com.tracker.mvp.data.local.prefs.TokenStorage
 import com.tracker.mvp.data.local.sms.SmsInboxReader
 import com.tracker.mvp.domain.usecase.IngestSmsBatchUseCase
 import dagger.assisted.Assisted
@@ -22,10 +23,14 @@ class InboxSyncWorker @AssistedInject constructor(
     private val smsInboxReader: SmsInboxReader,
     private val ingestSmsBatchUseCase: IngestSmsBatchUseCase,
     private val syncPreferences: SyncPreferences,
+    private val tokenStorage: TokenStorage,
     private val workScheduler: WorkScheduler
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
+        if (tokenStorage.getSession() == null) {
+            return Result.success()
+        }
         val hasReadSms = ContextCompat.checkSelfPermission(
             applicationContext,
             Manifest.permission.READ_SMS
@@ -47,12 +52,21 @@ class InboxSyncWorker @AssistedInject constructor(
         var scanned = 0
         var drafts = 0
         var unparsed = 0
+        var abortedDueToLogout = false
 
         smsInboxReader.readChunks(sinceMillis = sinceMillis, chunkSize = 200) { chunk ->
+            if (isStopped || tokenStorage.getSession() == null) {
+                abortedDueToLogout = true
+                return@readChunks
+            }
             val summary = ingestSmsBatchUseCase(chunk, source = "SMS_BACKFILL")
             scanned += summary.scannedCount
             drafts += summary.draftsCreated
             unparsed += summary.unparsedCreated
+        }
+
+        if (abortedDueToLogout || isStopped || tokenStorage.getSession() == null) {
+            return Result.success()
         }
 
         syncPreferences.setLastInboxSync(now, scanned, drafts, unparsed)

@@ -296,7 +296,9 @@ fun ReviewQueueScreen(
                             notes = draft.notes.orEmpty(),
                             rawSmsSender = draft.rawSmsSender,
                             rawSmsBody = draft.rawSmsBody,
-                            isDraft = true
+                            isDraft = true,
+                            isLowConfidence = draft.parseConfidence == "LOW",
+                            syncError = draft.syncError
                         )
                     },
                     onReportLowConfidence = { draft ->
@@ -374,6 +376,26 @@ fun ReviewQueueScreen(
                     viewModel.deleteDraft(id)
                     editorState = null
                 }
+            },
+            onReportFormat = if (
+                current.isLowConfidence &&
+                current.expenseId != null &&
+                !current.rawSmsSender.isNullOrBlank() &&
+                !current.rawSmsBody.isNullOrBlank()
+            ) {
+                {
+                    editorState = null
+                    viewModel.clearReportError()
+                    reportingTarget = ReportMaskedSmsTarget(
+                        id = current.expenseId,
+                        sender = current.rawSmsSender,
+                        rawBody = current.rawSmsBody,
+                        maskedBody = SmsMasker.mask(current.rawSmsBody),
+                        isLowConfidenceDraft = true
+                    )
+                }
+            } else {
+                null
             }
         )
     }

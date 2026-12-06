@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.finance.mvp.rules.RuleEnums.InstrumentType;
 import com.finance.mvp.rules.RuleEnums.RuleTier;
+import com.finance.mvp.rules.RuleSuggestionProvider.InvalidAiCandidateException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -243,15 +244,34 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
     private CandidateRuleDto parseCandidate(String jsonText) {
         try {
             JsonNode node = objectMapper.readTree(jsonText);
+            if (node == null || !node.isObject()) {
+                throw new InvalidAiCandidateException("LLM output must be a JSON object matching CandidateRuleDto schema");
+            }
             String ruleKey = node.path("ruleKey").asText("");
             String bankName = node.path("bankName").asText("UNKNOWN");
-            RuleTier tier = RuleTier.valueOf(node.path("tier").asText("BANK_TEMPLATE").trim().toUpperCase(Locale.ROOT));
+            String rawTier = node.path("tier").asText("BANK_TEMPLATE").trim().toUpperCase(Locale.ROOT);
+            RuleTier tier;
+            try {
+                tier = RuleTier.valueOf(rawTier);
+            } catch (IllegalArgumentException ex) {
+                throw new InvalidAiCandidateException(
+                    "Invalid tier '" + rawTier + "'; expected one of [UPI, BANK_TEMPLATE]",
+                    ex
+                );
+            }
             String senderPattern = node.path("senderPattern").asText("");
             String bodyPattern = node.path("bodyPattern").asText("");
             String directionDefault = node.path("directionDefault").asText("DEBIT");
-            InstrumentType instrumentType = InstrumentType.valueOf(
-                node.path("instrumentType").asText("BANK_ACCOUNT").trim().toUpperCase(Locale.ROOT)
-            );
+            String rawInstrument = node.path("instrumentType").asText("BANK_ACCOUNT").trim().toUpperCase(Locale.ROOT);
+            InstrumentType instrumentType;
+            try {
+                instrumentType = InstrumentType.valueOf(rawInstrument);
+            } catch (IllegalArgumentException ex) {
+                throw new InvalidAiCandidateException(
+                    "Invalid instrumentType '" + rawInstrument + "'; expected one of " + java.util.Arrays.toString(InstrumentType.values()),
+                    ex
+                );
+            }
             Integer priority = node.has("priority") && node.get("priority").isInt() ? node.get("priority").asInt() : 40;
             String rationale = node.path("rationale").asText(null);
 
@@ -266,9 +286,12 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
                 priority,
                 rationale
             );
+        } catch (InvalidAiCandidateException ex) {
+            log.warn("Failed to parse LLM candidate JSON: error={}, content={}", ex.getMessage(), truncate(jsonText, 800));
+            throw ex;
         } catch (Exception ex) {
             log.warn("Failed to parse LLM candidate JSON: error={}, content={}", ex.getMessage(), truncate(jsonText, 800));
-            throw new IllegalStateException("LLM output did not match CandidateRuleDto schema: " + ex.getMessage(), ex);
+            throw new InvalidAiCandidateException("LLM output did not match CandidateRuleDto schema: " + ex.getMessage(), ex);
         }
     }
 

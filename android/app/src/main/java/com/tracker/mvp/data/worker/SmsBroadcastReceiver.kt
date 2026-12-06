@@ -27,6 +27,7 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
         if (sender.isBlank() || fullBody.isBlank()) return
 
         val work = OneTimeWorkRequestBuilder<LiveSmsWorker>()
+            .addTag(WorkScheduler.TAG_LIVE_SMS)
             .setInputData(
                 workDataOf(
                     LiveSmsWorker.KEY_SENDER to sender,

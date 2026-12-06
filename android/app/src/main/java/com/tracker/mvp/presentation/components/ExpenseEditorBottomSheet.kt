@@ -65,7 +65,9 @@ data class ExpenseEditorInitialState(
     val notes: String = "",
     val rawSmsSender: String? = null,
     val rawSmsBody: String? = null,
-    val isDraft: Boolean = false
+    val isDraft: Boolean = false,
+    val isLowConfidence: Boolean = false,
+    val syncError: String? = null
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -83,7 +85,8 @@ fun ExpenseEditorBottomSheet(
         notes: String?,
         rememberMerchantCategory: Boolean
     ) -> Unit,
-    onDelete: (() -> Unit)? = null
+    onDelete: (() -> Unit)? = null,
+    onReportFormat: (() -> Unit)? = null
 ) {
     var amountText by remember(initial) { mutableStateOf(CurrencyFormatter.paiseToInputString(initial.amountPaise)) }
     var merchantText by remember(initial) { mutableStateOf(initial.merchant) }
@@ -127,6 +130,21 @@ fun ExpenseEditorBottomSheet(
                 style = MaterialTheme.typography.titleLarge
             )
 
+            if (!initial.syncError.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Sync error: ${initial.syncError}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+
             if (!initial.rawSmsBody.isNullOrBlank()) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
@@ -150,6 +168,11 @@ fun ExpenseEditorBottomSheet(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                    }
+                }
+                if (initial.isLowConfidence && onReportFormat != null && !initial.rawSmsSender.isNullOrBlank()) {
+                    TextButton(onClick = onReportFormat) {
+                        Text("Report SMS Format for Better Rule")
                     }
                 }
             }
