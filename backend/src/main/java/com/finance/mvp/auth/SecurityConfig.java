@@ -48,6 +48,7 @@ public class SecurityConfig {
             )
             .exceptionHandling(ex -> ex
                 .authenticationEntryPoint((request, response, authException) -> {
+                    request.setAttribute(RequestIdFilter.ERROR_CODE_ATTR, "UNAUTHORIZED");
                     response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                     response.setContentType(MediaType.APPLICATION_JSON_VALUE);
                     ApiError error = new ApiError(
@@ -59,6 +60,7 @@ public class SecurityConfig {
                     objectMapper.writeValue(response.getOutputStream(), error);
                 })
                 .accessDeniedHandler((request, response, accessDeniedException) -> {
+                    request.setAttribute(RequestIdFilter.ERROR_CODE_ATTR, "FORBIDDEN");
                     response.setStatus(HttpServletResponse.SC_FORBIDDEN);
                     response.setContentType(MediaType.APPLICATION_JSON_VALUE);
                     ApiError error = new ApiError(

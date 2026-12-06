@@ -1,9 +1,11 @@
 package com.finance.mvp.auth;
 
+import com.finance.mvp.common.RequestIdFilter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.slf4j.MDC;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -42,6 +44,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     );
                     authentication.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
                     SecurityContextHolder.getContext().setAuthentication(authentication);
+                    request.setAttribute(RequestIdFilter.USER_ID_ATTR, user.userId());
+                    request.setAttribute(RequestIdFilter.USER_ROLE_ATTR, user.role().name());
+                    MDC.put(RequestIdFilter.USER_ID_MDC_KEY, user.userId().toString());
                 });
             }
         }

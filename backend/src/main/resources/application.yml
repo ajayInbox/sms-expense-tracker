@@ -57,3 +57,7 @@ app:
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
+
+logging:
+  pattern:
+    level: "%5p [req=%X{requestId:-none} user=%X{userId:-anon}]"
