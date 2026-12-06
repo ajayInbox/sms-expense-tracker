@@ -14,7 +14,7 @@ object SmsMasker {
     private val DATE_NUM_SLASH_YY_REGEX = Regex("\\b\\d{1,2}/\\d{1,2}/\\d{2}\\b")
     private val DATE_NUM_DASH_YY_REGEX = Regex("\\b\\d{1,2}-\\d{1,2}-\\d{2}\\b")
     private val STANDALONE_LAST4_REGEX = Regex(
-        "(?i)\\b(ending(?:\\s+with)?|card(?:\\s+no\\.?)?|a/c(?:\\s+no\\.?)?|ac(?:\\s+no\\.?)?|acct(?:\\s+no\\.?)?)(\\s*[:#\\-]?\\s*)(\\d{4})\\b"
+        "(?i)\\b(ending(?:\\s+with)?|card(?:\\s+no\\.?)?|a/c(?:\\s+no\\.?)?|ac(?:\\s+no\\.?)?|acct(?:\\s+no\\.?)?|block)(\\s*[:#\\-]?\\s*)(\\d{4})\\b"
     )
 
     fun mask(body: String): String {
