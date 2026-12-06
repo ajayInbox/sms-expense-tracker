@@ -9,6 +9,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.await
 import androidx.work.workDataOf
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
@@ -90,7 +91,18 @@ class WorkScheduler @Inject constructor(
 
     fun observeWorkInfo(id: UUID) = workManager.getWorkInfoByIdFlow(id)
 
+    suspend fun cancelAllUserWorkAndAwait() {
+        workManager.cancelUniqueWork(UNIQUE_ONE_TIME_INBOX_SYNC).await()
+        workManager.cancelUniqueWork(UNIQUE_ONE_TIME_EXPENSE_SYNC).await()
+        workManager.cancelUniqueWork(UNIQUE_ONE_TIME_RULE_SYNC).await()
+        workManager.cancelUniqueWork(UNIQUE_DELAYED_RULE_SYNC).await()
+        workManager.cancelAllWorkByTag(TAG_LIVE_SMS).await()
+        workManager.cancelUniqueWork(UNIQUE_PERIODIC_EXPENSE_SYNC).await()
+        workManager.cancelUniqueWork(UNIQUE_PERIODIC_RULE_SYNC).await()
+    }
+
     companion object {
+        const val TAG_LIVE_SMS = "live_sms_work"
         private const val UNIQUE_PERIODIC_RULE_SYNC = "periodic_rule_sync"
         private const val UNIQUE_PERIODIC_EXPENSE_SYNC = "periodic_expense_sync"
         private const val UNIQUE_ONE_TIME_RULE_SYNC = "one_time_rule_sync"

@@ -54,4 +54,14 @@ public interface RuleSuggestionProvider {
         String rationale
     ) {
     }
+
+    class InvalidAiCandidateException extends IllegalStateException {
+        public InvalidAiCandidateException(String message) {
+            super(message);
+        }
+
+        public InvalidAiCandidateException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
 }

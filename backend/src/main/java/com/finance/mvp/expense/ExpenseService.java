@@ -58,9 +58,37 @@ public class ExpenseService {
         int page,
         int size
     ) {
+        return listExpenses(user, updatedSince, null, null, month, status, categoryId, includeDeleted, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ExpenseDto> listExpenses(
+        AuthenticatedUser user,
+        Instant updatedSince,
+        UUID afterId,
+        String cursor,
+        String month,
+        ExpenseStatus status,
+        String categoryId,
+        Boolean includeDeleted,
+        int page,
+        int size
+    ) {
         int safePage = Math.max(0, page);
         int safeSize = Math.min(Math.max(1, size), 200);
-        boolean effectiveIncludeDeleted = includeDeleted != null ? includeDeleted : (updatedSince != null);
+        Instant effectiveUpdatedSince = updatedSince;
+        UUID effectiveAfterId = afterId;
+        if (cursor != null && !cursor.isBlank()) {
+            ParsedCursor parsed = parseCursor(cursor);
+            effectiveUpdatedSince = parsed.updatedAt();
+            effectiveAfterId = parsed.id();
+        }
+        boolean useKeyset = effectiveUpdatedSince != null || effectiveAfterId != null;
+        boolean effectiveIncludeDeleted = includeDeleted != null ? includeDeleted : useKeyset;
+        Instant queryStart = Instant.now();
+
+        final Instant keysetTime = effectiveUpdatedSince;
+        final UUID keysetId = effectiveAfterId;
 
         Specification<ExpenseEntity> spec = (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
@@ -69,8 +97,18 @@ public class ExpenseService {
             if (!effectiveIncludeDeleted) {
                 predicates.add(cb.isFalse(root.get("deleted")));
             }
-            if (updatedSince != null) {
-                predicates.add(cb.greaterThan(root.get("updatedAt"), updatedSince));
+            if (keysetTime != null && keysetId != null) {
+                predicates.add(cb.or(
+                    cb.greaterThan(root.get("updatedAt"), keysetTime),
+                    cb.and(
+                        cb.equal(root.get("updatedAt"), keysetTime),
+                        cb.greaterThan(root.get("id"), keysetId)
+                    )
+                ));
+            } else if (keysetTime != null) {
+                predicates.add(cb.greaterThan(root.get("updatedAt"), keysetTime));
+            } else if (keysetId != null) {
+                predicates.add(cb.greaterThan(root.get("id"), keysetId));
             }
             if (month != null && !month.isBlank()) {
                 YearMonth ym = parseYearMonth(month);
@@ -88,13 +126,28 @@ public class ExpenseService {
             return cb.and(predicates.toArray(Predicate[]::new));
         };
 
-        Sort sort = updatedSince != null
-            ? Sort.by(Sort.Direction.ASC, "updatedAt")
-            : Sort.by(Sort.Direction.DESC, "occurredAt");
+        if (useKeyset) {
+            Sort keysetSort = Sort.by(Sort.Direction.ASC, "updatedAt").and(Sort.by(Sort.Direction.ASC, "id"));
+            List<ExpenseEntity> fetched = expenseRepository
+                .findAll(spec, PageRequest.of(0, safeSize + 1, keysetSort))
+                .getContent();
+            boolean hasMore = fetched.size() > safeSize;
+            List<ExpenseEntity> slice = hasMore ? fetched.subList(0, safeSize) : fetched;
+            List<ExpenseDto> items = slice.stream().map(ExpenseDto::from).toList();
+            if (slice.isEmpty()) {
+                Instant fallbackTime = effectiveUpdatedSince != null ? effectiveUpdatedSince : queryStart;
+                return new PageResponse<>(items, fallbackTime, false, null);
+            }
+            ExpenseEntity last = slice.get(slice.size() - 1);
+            Instant sliceMaxUpdatedAt = last.getUpdatedAt();
+            String nextCursor = sliceMaxUpdatedAt.toString() + "|" + last.getId().toString();
+            return new PageResponse<>(items, sliceMaxUpdatedAt, hasMore, nextCursor);
+        }
 
+        Sort sort = Sort.by(Sort.Direction.DESC, "occurredAt").and(Sort.by(Sort.Direction.DESC, "id"));
         Page<ExpenseEntity> result = expenseRepository.findAll(spec, PageRequest.of(safePage, safeSize, sort));
         List<ExpenseDto> items = result.getContent().stream().map(ExpenseDto::from).toList();
-        return new PageResponse<>(items, Instant.now(), result.hasNext());
+        return new PageResponse<>(items, queryStart, result.hasNext(), null);
     }
 
     @Transactional
@@ -159,5 +212,22 @@ public class ExpenseService {
         } catch (DateTimeParseException ex) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_MONTH_FORMAT", "month must be YYYY-MM");
         }
+    }
+
+    private ParsedCursor parseCursor(String cursor) {
+        int sep = cursor.indexOf('|');
+        if (sep <= 0 || sep >= cursor.length() - 1) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CURSOR", "cursor must be <isoInstant>|<uuid>");
+        }
+        try {
+            Instant updatedAt = Instant.parse(cursor.substring(0, sep).trim());
+            UUID id = UUID.fromString(cursor.substring(sep + 1).trim());
+            return new ParsedCursor(updatedAt, id);
+        } catch (RuntimeException ex) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CURSOR", "cursor must be <isoInstant>|<uuid>");
+        }
+    }
+
+    private record ParsedCursor(Instant updatedAt, UUID id) {
     }
 }

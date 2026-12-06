@@ -107,6 +107,30 @@ android {
     }
 }
 
+val robolectricSdk34 by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+val robolectricSdk35 by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+val robolectricDepsDir = layout.buildDirectory.dir("robolectric-deps")
+
+val prepareRobolectricDeps by tasks.registering(Sync::class) {
+    from(robolectricSdk34)
+    from(robolectricSdk35)
+    into(robolectricDepsDir)
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(prepareRobolectricDeps)
+    systemProperty("robolectric.offline", "true")
+    systemProperty("robolectric.dependency.dir", robolectricDepsDir.get().asFile.absolutePath)
+}
+
 androidComponents {
     beforeVariants { variantBuilder ->
         // Avoid Kotlin LSP Gradle import failing on unexecuted generateDebugAndroidTestBuildConfig
@@ -168,4 +192,10 @@ dependencies {
     testImplementation(libs.work.testing)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+    robolectricSdk34("org.robolectric:android-all-instrumented:14-robolectric-10818077-i7") {
+        isTransitive = false
+    }
+    robolectricSdk35("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7") {
+        isTransitive = false
+    }
 }

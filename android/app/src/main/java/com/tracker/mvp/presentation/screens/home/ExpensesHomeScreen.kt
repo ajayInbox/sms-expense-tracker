@@ -179,15 +179,21 @@ fun ExpensesHomeScreen(
                                     )
                                 }
 
+                                val hasSyncError = uiState.syncErrorCount > 0 && !uiState.isRefreshing
                                 val syncLabel = formatSyncAgeLabel(
                                     lastSyncMs = uiState.lastInboxSyncEpochMs,
                                     isSyncing = uiState.isRefreshing,
-                                    pendingOutbox = uiState.pendingOutboxCount
+                                    pendingOutbox = uiState.pendingOutboxCount,
+                                    syncErrors = uiState.syncErrorCount
                                 )
                                 Surface(
-                                    onClick = viewModel::refresh,
+                                    onClick = if (hasSyncError) onOpenSettingsTab else viewModel::refresh,
                                     shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.primaryContainer
+                                    color = if (hasSyncError) {
+                                        MaterialTheme.colorScheme.errorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    }
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -198,12 +204,19 @@ fun ExpensesHomeScreen(
                                             modifier = Modifier
                                                 .size(7.dp)
                                                 .clip(CircleShape)
-                                                .background(MaterialTheme.colorScheme.primary)
+                                                .background(
+                                                    if (hasSyncError) MaterialTheme.colorScheme.error
+                                                    else MaterialTheme.colorScheme.primary
+                                                )
                                         )
                                         Text(
                                             text = syncLabel,
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            color = if (hasSyncError) {
+                                                MaterialTheme.colorScheme.onErrorContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            },
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
@@ -548,7 +561,8 @@ fun ExpensesHomeScreen(
                                                 notes = expense.notes.orEmpty(),
                                                 rawSmsSender = expense.rawSmsSender,
                                                 rawSmsBody = expense.rawSmsBody,
-                                                isDraft = false
+                                                isDraft = false,
+                                                syncError = expense.syncError
                                             )
                                         }
                                     )
@@ -640,8 +654,14 @@ private fun SpendSparkline(
     }
 }
 
-private fun formatSyncAgeLabel(lastSyncMs: Long, isSyncing: Boolean, pendingOutbox: Int): String {
+private fun formatSyncAgeLabel(
+    lastSyncMs: Long,
+    isSyncing: Boolean,
+    pendingOutbox: Int,
+    syncErrors: Int = 0
+): String {
     if (isSyncing) return "Syncing..."
+    if (syncErrors > 0) return "$syncErrors sync error${if (syncErrors == 1) "" else "s"}"
     if (pendingOutbox > 0) return "$pendingOutbox pending"
     if (lastSyncMs <= 0L) return "Synced"
     val diffMs = abs(System.currentTimeMillis() - lastSyncMs)

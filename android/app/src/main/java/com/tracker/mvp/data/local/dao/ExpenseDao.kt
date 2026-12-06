@@ -48,6 +48,15 @@ interface ExpenseDao {
     @Query("SELECT COUNT(*) FROM expenses WHERE sync_state != 'SYNCED'")
     suspend fun getPendingOutboxCount(): Int
 
+    @Query("SELECT COUNT(*) FROM expenses WHERE sync_error IS NOT NULL")
+    fun observeSyncErrorCount(): Flow<Int>
+
+    @Query("SELECT * FROM expenses WHERE sync_error IS NOT NULL ORDER BY updated_at_epoch_ms DESC")
+    fun observeSyncErrorExpenses(): Flow<List<LocalExpenseEntity>>
+
+    @Query("UPDATE expenses SET sync_error = NULL WHERE sync_error IS NOT NULL")
+    suspend fun clearSyncErrors()
+
     @Query("SELECT * FROM expenses WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): LocalExpenseEntity?
 
@@ -57,8 +66,53 @@ interface ExpenseDao {
     @Query("SELECT EXISTS(SELECT 1 FROM expenses WHERE sms_fingerprint = :fingerprint)")
     suspend fun existsByFingerprint(fingerprint: String): Boolean
 
-    @Query("SELECT * FROM expenses WHERE sync_state = :syncState ORDER BY updated_at_epoch_ms ASC LIMIT :limit")
+    @Query("SELECT * FROM expenses WHERE sync_state = :syncState ORDER BY updated_at_epoch_ms ASC, id ASC LIMIT :limit")
     suspend fun getBySyncState(syncState: String, limit: Int): List<LocalExpenseEntity>
+
+    @Query(
+        """
+        SELECT * FROM expenses
+        WHERE sync_state = :syncState
+          AND (
+            updated_at_epoch_ms > :afterUpdatedAtMs
+            OR (updated_at_epoch_ms = :afterUpdatedAtMs AND id > :afterId)
+          )
+        ORDER BY updated_at_epoch_ms ASC, id ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getBySyncStateAfter(
+        syncState: String,
+        afterUpdatedAtMs: Long,
+        afterId: String,
+        limit: Int
+    ): List<LocalExpenseEntity>
+
+    @Query(
+        """
+        UPDATE expenses
+        SET status = 'CONFIRMED',
+            updated_at_epoch_ms = :nowMs,
+            sync_state = CASE WHEN sync_state = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END,
+            sync_error = NULL
+        WHERE deleted = 0
+          AND status = 'DRAFT'
+          AND parse_confidence = 'HIGH'
+        """
+    )
+    suspend fun confirmAllHighConfidenceDrafts(nowMs: Long): Int
+
+    @Query(
+        """
+        SELECT * FROM expenses
+        WHERE deleted = 0
+          AND status = 'DRAFT'
+          AND parse_confidence = 'LOW'
+          AND raw_sms_sender IS NOT NULL
+          AND raw_sms_body IS NOT NULL
+        """
+    )
+    suspend fun getLowConfidenceDrafts(): List<LocalExpenseEntity>
 
     @Query(
         """

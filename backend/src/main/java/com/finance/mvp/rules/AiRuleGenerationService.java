@@ -5,6 +5,7 @@ import com.finance.mvp.rules.RuleEnums.ReportStatus;
 import com.finance.mvp.rules.RuleEnums.RuleSource;
 import com.finance.mvp.rules.RuleSuggestionProvider.CandidateRuleDto;
 import com.finance.mvp.rules.RuleSuggestionProvider.ExistingRuleSummary;
+import com.finance.mvp.rules.RuleSuggestionProvider.InvalidAiCandidateException;
 import com.finance.mvp.rules.RuleSuggestionProvider.RuleSuggestionContext;
 import com.finance.mvp.rules.RuleValidationService.AutoPublishValidationResult;
 import com.google.re2j.Pattern;
@@ -105,56 +106,41 @@ public class AiRuleGenerationService {
         );
 
         AiCandidatePreview lastPreview = null;
-        String lastError;
+        String lastError = null;
         AutoPublishValidationResult finalValidation = null;
         CandidateRuleDto acceptedCandidate = null;
         int extraAttempts = 0;
 
         try {
-            Optional<CandidateRuleDto> firstAttempt = ruleSuggestionProvider.suggestRule(baseContext);
-            if (firstAttempt.isEmpty()) {
+            AttemptOutcome firstOutcome = runSingleAttempt(baseContext, claimed);
+            if (firstOutcome.empty()) {
                 escalateToAdminReview(reportId, null, "AI provider returned no candidate rule");
                 return;
             }
+            lastPreview = firstOutcome.preview();
 
-            CandidateRuleDto firstCandidate = firstAttempt.get();
-            AutoPublishValidationResult firstValidation = ruleValidationService.validateForAutoPublish(
-                firstCandidate,
-                claimed.senderHeader(),
-                claimed.maskedBody(),
-                claimed.allActiveRules()
-            );
-            lastPreview = firstValidation.preview();
-
-            if (firstValidation.valid()) {
-                finalValidation = firstValidation;
-                acceptedCandidate = firstCandidate;
-                lastError = null;
+            if (firstOutcome.valid()) {
+                finalValidation = firstOutcome.validation();
+                acceptedCandidate = firstOutcome.candidate();
             } else {
-                lastError = firstValidation.errorMessage();
+                lastError = firstOutcome.error();
                 log.info("AI candidate #1 rejected for report {}: {}", reportId, lastError);
                 if (tryReserveGlobalAiCall()) {
                     extraAttempts = 1;
-                    Optional<CandidateRuleDto> retryAttempt = ruleSuggestionProvider.suggestRule(
-                        baseContext.withPreviousCandidateError(firstValidation.errorMessage())
+                    AttemptOutcome retryOutcome = runSingleAttempt(
+                        baseContext.withPreviousCandidateError(lastError),
+                        claimed
                     );
-                    if (retryAttempt.isPresent()) {
-                        CandidateRuleDto retryCandidate = retryAttempt.get();
-                        AutoPublishValidationResult retryValidation = ruleValidationService.validateForAutoPublish(
-                            retryCandidate,
-                            claimed.senderHeader(),
-                            claimed.maskedBody(),
-                            claimed.allActiveRules()
-                        );
-                        lastPreview = retryValidation.preview();
-                        if (retryValidation.valid()) {
-                            finalValidation = retryValidation;
-                            acceptedCandidate = retryCandidate;
-                            lastError = null;
-                        } else {
-                            lastError = retryValidation.errorMessage();
-                            log.info("AI candidate #2 rejected for report {}: {}", reportId, lastError);
-                        }
+                    if (retryOutcome.preview() != null) {
+                        lastPreview = retryOutcome.preview();
+                    }
+                    if (retryOutcome.valid()) {
+                        finalValidation = retryOutcome.validation();
+                        acceptedCandidate = retryOutcome.candidate();
+                        lastError = null;
+                    } else if (!retryOutcome.empty()) {
+                        lastError = retryOutcome.error();
+                        log.info("AI candidate #2 rejected for report {}: {}", reportId, lastError);
                     }
                 }
             }
@@ -318,12 +304,45 @@ public class AiRuleGenerationService {
             .toList();
     }
 
+    private AttemptOutcome runSingleAttempt(RuleSuggestionContext context, ClaimedReportContext claimed) {
+        try {
+            Optional<CandidateRuleDto> attempt = ruleSuggestionProvider.suggestRule(context);
+            if (attempt.isEmpty()) {
+                return new AttemptOutcome(true, false, null, null, null, null);
+            }
+            CandidateRuleDto candidate = attempt.get();
+            AutoPublishValidationResult validation = ruleValidationService.validateForAutoPublish(
+                candidate,
+                claimed.senderHeader(),
+                claimed.maskedBody(),
+                claimed.allActiveRules()
+            );
+            if (validation.valid()) {
+                return new AttemptOutcome(false, true, candidate, validation, validation.preview(), null);
+            }
+            return new AttemptOutcome(false, false, candidate, validation, validation.preview(), validation.errorMessage());
+        } catch (InvalidAiCandidateException ex) {
+            String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+            return new AttemptOutcome(false, false, null, null, null, msg);
+        }
+    }
+
     private record ClaimedReportContext(
         String senderHeader,
         String maskedBody,
         String failureReason,
         List<ExistingRuleSummary> matchingExistingRules,
         List<ParserRuleEntity> allActiveRules
+    ) {
+    }
+
+    private record AttemptOutcome(
+        boolean empty,
+        boolean valid,
+        CandidateRuleDto candidate,
+        AutoPublishValidationResult validation,
+        AiCandidatePreview preview,
+        String error
     ) {
     }
 }

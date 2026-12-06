@@ -118,24 +118,40 @@ fun ExpenseRow(
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Surface(
-                color = if (isSms) {
-                    MaterialTheme.colorScheme.primaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                },
-                shape = RoundedCornerShape(6.dp)
-            ) {
-                Text(
-                    text = if (isSms) "SMS" else "Manual",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            val hasSyncError = !expense.syncError.isNullOrBlank()
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (hasSyncError) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "Sync Error",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Surface(
                     color = if (isSms) {
-                        MaterialTheme.colorScheme.onPrimaryContainer
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.surfaceContainer
                     },
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                )
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = if (isSms) "SMS" else "Manual",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = if (isSms) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
             }
         }
     }

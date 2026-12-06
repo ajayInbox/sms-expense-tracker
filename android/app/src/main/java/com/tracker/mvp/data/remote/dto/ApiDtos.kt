@@ -148,7 +148,8 @@ data class ExpenseDto(
 data class ExpensePageResponseDto(
     val items: List<ExpenseDto>,
     val serverTime: String,
-    val hasMore: Boolean
+    val hasMore: Boolean,
+    val nextCursor: String? = null
 )
 
 @Serializable

@@ -14,6 +14,7 @@ import com.tracker.mvp.domain.usecase.IngestSmsBatchUseCase.Companion.toParserMo
 import com.tracker.parser.SmsParserEngine
 import com.tracker.parser.model.ParseResult
 import com.tracker.parser.model.RawSms
+import com.tracker.parser.model.RuleTier
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -30,7 +31,8 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
 ) {
     suspend operator fun invoke(): Int {
         val candidates = unparsedSmsDao.getPendingOrReported()
-        if (candidates.isEmpty()) return 0
+        val lowConfidenceDrafts = expenseDao.getLowConfidenceDrafts()
+        if (candidates.isEmpty() && lowConfidenceDrafts.isEmpty()) return 0
 
         val rules = parserRuleDao.getActiveRules().map { it.toParserModel() }
         val merchantRules = merchantRuleDao.getAll()
@@ -105,6 +107,44 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
                     }
                 }
                 is ParseResult.Ignored -> Unit
+            }
+        }
+
+        val higherTierRules = rules.filter { it.tier != RuleTier.GENERIC }
+        if (higherTierRules.isNotEmpty()) {
+            for (draft in lowConfidenceDrafts) {
+                val sender = draft.rawSmsSender ?: continue
+                val body = draft.rawSmsBody ?: continue
+                val result = parserEngine.parse(RawSms(sender, body, draft.occurredAtEpochMs), higherTierRules)
+                if (result is ParseResult.Parsed) {
+                    val now = System.currentTimeMillis()
+                    val resolvedCategoryId = if (draft.categoryId == "cat_other") {
+                        IngestSmsBatchUseCase.resolveCategory(result.merchant, merchantRules)
+                    } else {
+                        draft.categoryId
+                    }
+                    val nextSyncState = if (draft.syncState == ExpenseSyncState.PENDING_CREATE) {
+                        ExpenseSyncState.PENDING_CREATE
+                    } else {
+                        ExpenseSyncState.PENDING_UPDATE
+                    }
+                    expenseDao.upsert(
+                        draft.copy(
+                            amountPaise = result.amountPaise,
+                            direction = result.direction.name,
+                            merchant = result.merchant,
+                            paymentInstrument = result.paymentInstrument,
+                            accountLast4 = result.accountLast4,
+                            categoryId = resolvedCategoryId,
+                            parserRuleKey = result.ruleKey,
+                            parseConfidence = result.confidence.name,
+                            updatedAtEpochMs = now,
+                            syncState = nextSyncState,
+                            syncError = null
+                        )
+                    )
+                    resolvedCount++
+                }
             }
         }
         return resolvedCount

@@ -53,6 +53,7 @@ interface ApiService {
     @GET("api/v1/expenses")
     suspend fun listExpenses(
         @Query("updatedSince") updatedSince: String? = null,
+        @Query("afterId") afterId: String? = null,
         @Query("includeDeleted") includeDeleted: Boolean? = null,
         @Query("page") page: Int = 0,
         @Query("size") size: Int = 100

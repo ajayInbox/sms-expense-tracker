@@ -17,6 +17,7 @@ import androidx.work.WorkerParameters
 import com.tracker.mvp.MainActivity
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.prefs.SyncPreferences
+import com.tracker.mvp.data.local.prefs.TokenStorage
 import com.tracker.mvp.domain.usecase.IngestSmsBatchUseCase
 import com.tracker.parser.model.RawSms
 import dagger.assisted.Assisted
@@ -30,11 +31,12 @@ class LiveSmsWorker @AssistedInject constructor(
     @Assisted params: WorkerParameters,
     private val ingestSmsBatchUseCase: IngestSmsBatchUseCase,
     private val workScheduler: WorkScheduler,
-    private val syncPreferences: SyncPreferences
+    private val syncPreferences: SyncPreferences,
+    private val tokenStorage: TokenStorage
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (!syncPreferences.snapshot().autoDetectSmsEnabled) {
+        if (tokenStorage.getSession() == null || !syncPreferences.snapshot().autoDetectSmsEnabled) {
             return Result.success()
         }
         val sender = inputData.getString(KEY_SENDER)?.takeIf { it.isNotBlank() } ?: return Result.failure()

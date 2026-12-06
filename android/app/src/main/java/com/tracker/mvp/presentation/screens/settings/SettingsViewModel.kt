@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import com.tracker.mvp.data.local.entity.LocalCategoryEntity
+import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.prefs.StoredSession
 import com.tracker.mvp.data.local.prefs.SyncPreferences
 import com.tracker.mvp.data.local.prefs.SyncPrefsSnapshot
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.YearMonth
@@ -29,6 +31,8 @@ data class SettingsUiState(
     val userName: String = "",
     val userEmail: String = "",
     val pendingOutboxCount: Int = 0,
+    val syncErrorCount: Int = 0,
+    val syncErrorExpenses: List<LocalExpenseEntity> = emptyList(),
     val draftCount: Int = 0,
     val syncPrefs: SyncPrefsSnapshot = SyncPrefsSnapshot(),
     val activeRulesCount: Int = 0,
@@ -58,6 +62,7 @@ class SettingsViewModel @Inject constructor(
     val uiState: StateFlow<SettingsUiState> = combine(
         authRepository.sessionFlow,
         expenseRepository.observePendingOutboxCount(),
+        expenseRepository.observeSyncErrorExpenses(),
         expenseRepository.observeDraftCount(),
         syncPreferences.preferencesFlow,
         ruleRepository.observeActiveRules(),
@@ -69,24 +74,28 @@ class SettingsViewModel @Inject constructor(
     ) { values ->
         val session = values[0] as? StoredSession
         val outbox = values[1] as Int
-        val drafts = values[2] as Int
-        val prefs = values[3] as SyncPrefsSnapshot
         @Suppress("UNCHECKED_CAST")
-        val rules = values[4] as List<*>
+        val errorExpenses = values[2] as List<LocalExpenseEntity>
+        val drafts = values[3] as Int
+        val prefs = values[4] as SyncPrefsSnapshot
         @Suppress("UNCHECKED_CAST")
-        val cats = values[5] as List<LocalCategoryEntity>
+        val rules = values[5] as List<*>
+        @Suppress("UNCHECKED_CAST")
+        val cats = values[6] as List<LocalCategoryEntity>
         SettingsUiState(
             userName = session?.userName.orEmpty(),
             userEmail = session?.userEmail.orEmpty(),
             pendingOutboxCount = outbox,
+            syncErrorCount = errorExpenses.size,
+            syncErrorExpenses = errorExpenses,
             draftCount = drafts,
             syncPrefs = prefs,
             activeRulesCount = rules.size,
             categories = cats,
-            isSyncingExpenses = values[6] as Boolean,
-            isScanningInbox = values[7] as Boolean,
-            isUpdatingRules = values[8] as Boolean,
-            statusMessage = values[9] as String?
+            isSyncingExpenses = values[7] as Boolean,
+            isScanningInbox = values[8] as Boolean,
+            isUpdatingRules = values[9] as Boolean,
+            statusMessage = values[10] as String?
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
@@ -107,65 +116,76 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun syncNow() {
+        if (isSyncingExpenses.value) return
         val workId = workScheduler.enqueueExpenseSync()
         isSyncingExpenses.value = true
         viewModelScope.launch {
-            workScheduler.observeWorkInfo(workId).collect { info ->
-                if (info == null) return@collect
-                if (info.state.isFinished) {
-                    isSyncingExpenses.value = false
-                    statusMessage.value = if (info.state == WorkInfo.State.SUCCEEDED) {
-                        "Sync completed"
-                    } else {
-                        "Sync failed; will retry automatically"
-                    }
+            try {
+                val info = workScheduler.observeWorkInfo(workId)
+                    .first { it != null && it.state.isFinished }
+                statusMessage.value = if (info?.state == WorkInfo.State.SUCCEEDED) {
+                    "Sync completed"
+                } else {
+                    "Sync failed; will retry automatically"
                 }
+            } finally {
+                isSyncingExpenses.value = false
             }
         }
     }
 
+    fun retryFailedSyncs() {
+        if (isSyncingExpenses.value) return
+        viewModelScope.launch {
+            expenseRepository.clearSyncErrors()
+            syncNow()
+        }
+    }
+
     fun scanInbox(daysBack: Int = 30) {
+        if (isScanningInbox.value) return
         val workId = workScheduler.enqueueInboxSync(daysBack)
         isScanningInbox.value = true
         viewModelScope.launch {
-            workScheduler.observeWorkInfo(workId).collect { info ->
-                if (info == null) return@collect
-                if (info.state.isFinished) {
-                    isScanningInbox.value = false
-                    if (info.state == WorkInfo.State.SUCCEEDED) {
-                        val scanned = info.outputData.getInt(InboxSyncWorker.KEY_OUT_SCANNED, 0)
-                        val drafts = info.outputData.getInt(InboxSyncWorker.KEY_OUT_DRAFTS, 0)
-                        val unparsed = info.outputData.getInt(InboxSyncWorker.KEY_OUT_UNPARSED, 0)
-                        statusMessage.value = "Scanned $scanned SMS → $drafts drafts, $unparsed unrecognized"
-                    } else {
-                        statusMessage.value = "SMS inbox scan failed"
-                    }
+            try {
+                val info = workScheduler.observeWorkInfo(workId)
+                    .first { it != null && it.state.isFinished }
+                if (info?.state == WorkInfo.State.SUCCEEDED) {
+                    val scanned = info.outputData.getInt(InboxSyncWorker.KEY_OUT_SCANNED, 0)
+                    val drafts = info.outputData.getInt(InboxSyncWorker.KEY_OUT_DRAFTS, 0)
+                    val unparsed = info.outputData.getInt(InboxSyncWorker.KEY_OUT_UNPARSED, 0)
+                    statusMessage.value = "Scanned $scanned SMS → $drafts drafts, $unparsed unrecognized"
+                } else {
+                    statusMessage.value = "SMS inbox scan failed"
                 }
+            } finally {
+                isScanningInbox.value = false
             }
         }
     }
 
     fun checkForRuleUpdates() {
+        if (isUpdatingRules.value) return
         val workId = workScheduler.enqueueRuleSync()
         isUpdatingRules.value = true
         viewModelScope.launch {
-            workScheduler.observeWorkInfo(workId).collect { info ->
-                if (info == null) return@collect
-                if (info.state.isFinished) {
-                    isUpdatingRules.value = false
-                    if (info.state == WorkInfo.State.SUCCEEDED) {
-                        val synced = info.outputData.getInt(RuleSyncWorker.KEY_OUT_SYNCED, 0)
-                        val resolved = info.outputData.getInt(RuleSyncWorker.KEY_OUT_RESOLVED, 0)
-                        val version = info.outputData.getLong(RuleSyncWorker.KEY_OUT_VERSION, 0L)
-                        statusMessage.value = when {
-                            resolved > 0 -> "Rules updated to v$version · $resolved unparsed SMS converted to drafts!"
-                            synced > 0 -> "Rules updated to v$version ($synced new/updated)"
-                            else -> "Rules are up to date (v$version)"
-                        }
-                    } else {
-                        statusMessage.value = "Could not fetch rule updates"
+            try {
+                val info = workScheduler.observeWorkInfo(workId)
+                    .first { it != null && it.state.isFinished }
+                if (info?.state == WorkInfo.State.SUCCEEDED) {
+                    val synced = info.outputData.getInt(RuleSyncWorker.KEY_OUT_SYNCED, 0)
+                    val resolved = info.outputData.getInt(RuleSyncWorker.KEY_OUT_RESOLVED, 0)
+                    val version = info.outputData.getLong(RuleSyncWorker.KEY_OUT_VERSION, 0L)
+                    statusMessage.value = when {
+                        resolved > 0 -> "Rules updated to v$version · $resolved SMS draft(s) updated!"
+                        synced > 0 -> "Rules updated to v$version ($synced new/updated)"
+                        else -> "Rules are up to date (v$version)"
                     }
+                } else {
+                    statusMessage.value = "Could not fetch rule updates"
                 }
+            } finally {
+                isUpdatingRules.value = false
             }
         }
     }

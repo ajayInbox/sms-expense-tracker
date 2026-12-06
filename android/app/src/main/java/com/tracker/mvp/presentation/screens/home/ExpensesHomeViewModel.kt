@@ -57,6 +57,7 @@ data class ExpensesHomeUiState(
     val draftCount: Int = 0,
     val unparsedCount: Int = 0,
     val pendingOutboxCount: Int = 0,
+    val syncErrorCount: Int = 0,
     val lastInboxSyncEpochMs: Long = 0L,
     val categories: List<LocalCategoryEntity> = emptyList(),
     val categoryBreakdown: List<CategorySpendBreakdown> = emptyList(),
@@ -74,7 +75,8 @@ class ExpensesHomeViewModel @Inject constructor(
     private val workScheduler: WorkScheduler
 ) : ViewModel() {
 
-    private val selectedMonth = MutableStateFlow(YearMonth.now())
+    private val homeMonth = YearMonth.now()
+    private val selectedMonth = MutableStateFlow(homeMonth)
     private val searchQuery = MutableStateFlow("")
     private val selectedCategoryId = MutableStateFlow<String?>(null)
     private val sourceFilter = MutableStateFlow(SourceFilter.ALL)
@@ -84,11 +86,8 @@ class ExpensesHomeViewModel @Inject constructor(
         expenseRepository.observeConfirmedForMonth(month)
     }
 
-    private val previousMonthExpensesFlow = selectedMonth.flatMapLatest { month ->
-        expenseRepository.observeConfirmedForMonth(month.minusMonths(1))
-    }
-
-    private val currentMonthExpensesFlow = expenseRepository.observeConfirmedForMonth(YearMonth.now())
+    private val currentMonthExpensesFlow = expenseRepository.observeConfirmedForMonth(homeMonth)
+    private val homePreviousMonthExpensesFlow = expenseRepository.observeConfirmedForMonth(homeMonth.minusMonths(1))
 
     val uiState: StateFlow<ExpensesHomeUiState> = combine(
         selectedMonth,
@@ -96,12 +95,13 @@ class ExpensesHomeViewModel @Inject constructor(
         selectedCategoryId,
         sourceFilter,
         monthExpensesFlow,
-        previousMonthExpensesFlow,
+        homePreviousMonthExpensesFlow,
         currentMonthExpensesFlow,
         categoryRepository.observeCategories(),
         expenseRepository.observeDraftCount(),
         expenseRepository.observePendingUnparsedCount(),
         expenseRepository.observePendingOutboxCount(),
+        expenseRepository.observeSyncErrorCount(),
         syncPreferences.preferencesFlow,
         isRefreshing
     ) { values ->
@@ -120,8 +120,9 @@ class ExpensesHomeViewModel @Inject constructor(
         val draftCount = values[8] as Int
         val unparsedCount = values[9] as Int
         val outboxCount = values[10] as Int
-        val syncPrefs = values[11] as com.tracker.mvp.data.local.prefs.SyncPrefsSnapshot
-        val refreshing = values[12] as Boolean
+        val syncErrorCount = values[11] as Int
+        val syncPrefs = values[12] as com.tracker.mvp.data.local.prefs.SyncPrefsSnapshot
+        val refreshing = values[13] as Boolean
 
         val categoryNameById = categories.associate { it.id to it.name }
         val trimmedQuery = query.trim()
@@ -152,7 +153,7 @@ class ExpensesHomeViewModel @Inject constructor(
                 )
             }
 
-        val sparkline = buildSparklinePoints(expenses, month, zone)
+        val sparkline = buildSparklinePoints(currentMonthExpenses, homeMonth, zone)
         val currentMonthTotal = currentMonthExpenses.sumOf { it.amountPaise }
         val categoryById = categories.associateBy { it.id }
         val breakdown = currentMonthExpenses
@@ -183,6 +184,7 @@ class ExpensesHomeViewModel @Inject constructor(
             draftCount = draftCount,
             unparsedCount = unparsedCount,
             pendingOutboxCount = outboxCount,
+            syncErrorCount = syncErrorCount,
             lastInboxSyncEpochMs = syncPrefs.lastInboxSyncEpochMs,
             categories = categories,
             categoryBreakdown = breakdown,
@@ -251,6 +253,7 @@ class ExpensesHomeViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             isRefreshing.value = true
+            expenseRepository.clearSyncErrors()
             workScheduler.enqueueInboxSync()
             workScheduler.enqueueExpenseSync()
             delay(800)
