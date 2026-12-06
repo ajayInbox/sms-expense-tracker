@@ -4,11 +4,18 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.Configuration
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
+import androidx.work.testing.WorkManagerTestInitHelper
 import com.google.common.truth.Truth.assertThat
 import com.tracker.mvp.data.local.AppDatabase
 import com.tracker.mvp.data.local.DatabaseSeeder
 import com.tracker.mvp.data.local.entity.ExpenseSyncState
+import com.tracker.mvp.data.local.entity.LocalCategoryEntity
+import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
 import com.tracker.mvp.data.local.entity.UnparsedSmsStatus
+import com.tracker.mvp.data.local.prefs.SecretKeyProvider
 import com.tracker.mvp.data.local.prefs.StoredSession
 import com.tracker.mvp.data.local.prefs.SyncPreferences
 import com.tracker.mvp.data.local.prefs.TokenStorage
@@ -17,6 +24,7 @@ import com.tracker.mvp.data.remote.AuthInterceptor
 import com.tracker.mvp.data.repository.CategoryRepository
 import com.tracker.mvp.data.repository.ExpenseRepository
 import com.tracker.mvp.data.repository.RuleRepository
+import com.tracker.mvp.data.worker.WorkScheduler
 import com.tracker.mvp.domain.usecase.IngestSmsBatchUseCase
 import com.tracker.mvp.domain.usecase.ReprocessUnparsedWithNewRulesUseCase
 import com.tracker.parser.SmsParserEngine
@@ -36,6 +44,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import java.util.UUID
+import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -52,6 +62,7 @@ class Phase4SyncAndIngestionTest {
     private lateinit var ingestUseCase: IngestSmsBatchUseCase
     private lateinit var reprocessUseCase: ReprocessUnparsedWithNewRulesUseCase
     private lateinit var apiService: ApiService
+    private lateinit var workScheduler: WorkScheduler
     private lateinit var categoryRepository: CategoryRepository
     private lateinit var expenseRepository: ExpenseRepository
     private lateinit var ruleRepository: RuleRepository
@@ -59,6 +70,11 @@ class Phase4SyncAndIngestionTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        WorkManagerTestInitHelper.initializeTestWorkManager(
+            context,
+            Configuration.Builder().build()
+        )
+        workScheduler = WorkScheduler(context)
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
             .build()
@@ -70,7 +86,8 @@ class Phase4SyncAndIngestionTest {
             encodeDefaults = true
             explicitNulls = true
         }
-        tokenStorage = TokenStorage(context)
+        val aesKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        tokenStorage = TokenStorage(context, SecretKeyProvider { aesKey })
         tokenStorage.saveSession(
             StoredSession("access-1", "refresh-1", "user-1", "alice@example.com", "Alice")
         )
@@ -116,7 +133,8 @@ class Phase4SyncAndIngestionTest {
             categoryDao = db.categoryDao(),
             merchantRuleDao = db.merchantRuleDao(),
             expenseDao = db.expenseDao(),
-            databaseSeeder = databaseSeeder
+            databaseSeeder = databaseSeeder,
+            workScheduler = workScheduler
         )
         expenseRepository = ExpenseRepository(
             apiService = apiService,
@@ -370,6 +388,279 @@ class Phase4SyncAndIngestionTest {
         val req = server.takeRequest()
         assertThat(req.path).isEqualTo("/api/v1/unparsed-reports")
         assertThat(req.body.readUtf8()).contains(""""failureReason":"LOW_CONFIDENCE_GENERIC"""")
+    }
+
+    @Test
+    fun crossDeviceDuplicateFingerprintReconcilesLocalIdAndAllowsSubsequentPatch() = runTest {
+        val sms = RawSms(
+            sender = "VM-ICICIB",
+            body = "ICICI Bank Acct XX9012 debited for Rs 540.00 on 26-Nov-26 towards UPI/P2M/431298765432/Swiggy",
+            receivedAtMillis = 1_732_630_020_000L
+        )
+        val summary = ingestUseCase(listOf(sms), "SMS_LIVE")
+        val clientId = summary.createdDrafts.single().id
+        val serverId = UUID.randomUUID().toString()
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"createdIds":[],"duplicateIds":["$clientId"],"errors":[],"duplicateServerIds":{"$clientId":"$serverId"}}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"cat_food","name":"Food & Dining","iconKey":"restaurant","colorHex":"#FF6B6B","isSystem":true,"sortOrder":10}]"""
+            )
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[]"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[],"serverTime":"2026-11-26T17:00:00Z","hasMore":false}"""
+            )
+        )
+
+        expenseRepository.syncOutboxAndPull()
+
+        assertThat(db.expenseDao().getById(clientId)).isNull()
+        val reconciled = db.expenseDao().getById(serverId)!!
+        assertThat(reconciled.syncState).isEqualTo(ExpenseSyncState.SYNCED)
+        assertThat(reconciled.rawSmsBody).isEqualTo(sms.body)
+
+        // Confirm locally and sync again -> PATCH targets serverId, not clientId
+        expenseRepository.updateDraftStatus(serverId, "CONFIRMED")
+        server.takeRequest() // batch
+        server.takeRequest() // categories
+        server.takeRequest() // merchant-rules
+        server.takeRequest() // expenses
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "id":"$serverId",
+                  "smsFingerprint":"${reconciled.smsFingerprint}",
+                  "status":"CONFIRMED",
+                  "source":"SMS_LIVE",
+                  "amountPaise":54000,
+                  "currency":"INR",
+                  "direction":"DEBIT",
+                  "merchant":"Swiggy",
+                  "paymentInstrument":"ICICI ••9012",
+                  "accountLast4":"9012",
+                  "categoryId":"cat_food",
+                  "occurredAt":"2026-11-26T14:07:00Z",
+                  "parserRuleKey":"icici_upi_p2m_debit_v1",
+                  "parseConfidence":"HIGH",
+                  "notes":null,
+                  "deleted":false,
+                  "createdAt":"2026-11-26T14:07:00Z",
+                  "updatedAt":"2026-11-26T17:05:00Z"
+                }
+                """.trimIndent()
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"cat_food","name":"Food & Dining","iconKey":"restaurant","colorHex":"#FF6B6B","isSystem":true,"sortOrder":10}]"""
+            )
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[]"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[],"serverTime":"2026-11-26T17:06:00Z","hasMore":false}"""
+            )
+        )
+
+        expenseRepository.syncOutboxAndPull()
+
+        val patchReq = server.takeRequest()
+        assertThat(patchReq.method).isEqualTo("PATCH")
+        assertThat(patchReq.path).isEqualTo("/api/v1/expenses/$serverId")
+        assertThat(db.expenseDao().getById(serverId)!!.syncState).isEqualTo(ExpenseSyncState.SYNCED)
+    }
+
+    @Test
+    fun incrementalPullReconcilesPendingCreateWithMatchingSmsFingerprint() = runTest {
+        val sms = RawSms(
+            sender = "VM-ICICIB",
+            body = "ICICI Bank Acct XX9012 debited for Rs 540.00 on 26-Nov-26 towards UPI/P2M/431298765432/Swiggy",
+            receivedAtMillis = 1_732_630_020_000L
+        )
+        val summary = ingestUseCase(listOf(sms), "SMS_LIVE")
+        val localDraft = summary.createdDrafts.single()
+        val serverId = UUID.randomUUID().toString()
+
+        // Step 1 stops early on an error before pushing this row; Step 5 pulls the same SMS from server
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"createdIds":[],"duplicateIds":[],"errors":[{"id":"${localDraft.id}","code":"TEMP","message":"retry"}]}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"cat_food","name":"Food & Dining","iconKey":"restaurant","colorHex":"#FF6B6B","isSystem":true,"sortOrder":10}]"""
+            )
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""[]"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "items": [{
+                    "id":"$serverId",
+                    "smsFingerprint":"${localDraft.smsFingerprint}",
+                    "status":"CONFIRMED",
+                    "source":"SMS_LIVE",
+                    "amountPaise":54000,
+                    "currency":"INR",
+                    "direction":"DEBIT",
+                    "merchant":"Swiggy",
+                    "paymentInstrument":"ICICI ••9012",
+                    "accountLast4":"9012",
+                    "categoryId":"cat_food",
+                    "occurredAt":"2026-11-26T14:07:00Z",
+                    "parserRuleKey":"icici_upi_p2m_debit_v1",
+                    "parseConfidence":"HIGH",
+                    "notes":null,
+                    "deleted":false,
+                    "createdAt":"2026-11-26T14:07:00Z",
+                    "updatedAt":"2026-11-26T17:05:00Z"
+                  }],
+                  "serverTime":"2026-11-26T17:06:00Z",
+                  "hasMore":false
+                }
+                """.trimIndent()
+            )
+        )
+
+        expenseRepository.syncOutboxAndPull()
+
+        assertThat(db.expenseDao().getById(localDraft.id)).isNull()
+        val adopted = db.expenseDao().getById(serverId)!!
+        assertThat(adopted.status).isEqualTo("CONFIRMED")
+        assertThat(adopted.syncState).isEqualTo(ExpenseSyncState.SYNCED)
+        assertThat(adopted.rawSmsBody).isEqualTo(sms.body)
+    }
+
+    @Test
+    fun manualExpenseWithRememberMerchantRuleSendsFlagAndPreservesRuleAcrossSync() = runTest {
+        databaseSeeder.ensureSeeded()
+        val saved = expenseRepository.saveOrUpdateExpense(
+            existingId = null,
+            amountPaise = 42_000L,
+            merchant = "Third Wave Coffee",
+            categoryId = "cat_food",
+            occurredAtEpochMs = 1_732_630_020_000L,
+            paymentInstrument = "UPI",
+            notes = null,
+            status = "CONFIRMED",
+            rememberMerchantCategory = true
+        )
+
+        // First verify CategoryRepository.syncFromRemote() preserves unpushed local user rule
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"cat_food","name":"Food & Dining","iconKey":"restaurant","colorHex":"#FF6B6B","isSystem":true,"sortOrder":10}]"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"global-1","keyword":"swiggy","categoryId":"cat_food","priority":100,"isUserOverride":false,"updatedAt":"2026-11-26T10:00:00Z"}]"""
+            )
+        )
+        categoryRepository.syncFromRemote()
+        assertThat(db.merchantRuleDao().getAll().any {
+            it.isUserOverride && it.keyword == "third wave coffee" && it.categoryId == "cat_food"
+        }).isTrue()
+        server.takeRequest()
+        server.takeRequest()
+
+        // Now full syncOutboxAndPull sends rememberMerchantCategory=true on batch
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"createdIds":["${saved.id}"],"duplicateIds":[],"errors":[]}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"cat_food","name":"Food & Dining","iconKey":"restaurant","colorHex":"#FF6B6B","isSystem":true,"sortOrder":10}]"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"remote-user-rule-1","keyword":"third wave coffee","categoryId":"cat_food","priority":10,"isUserOverride":true,"updatedAt":"2026-11-26T17:00:00Z"}]"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"items":[],"serverTime":"2026-11-26T17:01:00Z","hasMore":false}"""
+            )
+        )
+
+        expenseRepository.syncOutboxAndPull()
+
+        val batchReq = server.takeRequest()
+        assertThat(batchReq.body.readUtf8()).contains(""""rememberMerchantCategory":true""")
+        assertThat(db.merchantRuleDao().getAll().any {
+            it.isUserOverride && it.keyword == "third wave coffee" && it.categoryId == "cat_food"
+        }).isTrue()
+    }
+
+    @Test
+    fun deletingCustomCategoryRemovesLocalMerchantRulesReassignsExpensesAndEnqueuesSync() = runTest {
+        databaseSeeder.ensureSeeded()
+        val customCatId = "cat_coffee_custom"
+        db.categoryDao().upsertAll(
+            listOf(
+                LocalCategoryEntity(
+                    id = customCatId,
+                    name = "Coffee",
+                    iconKey = "coffee",
+                    colorHex = "#8D6E63",
+                    isSystem = false,
+                    sortOrder = 100
+                )
+            )
+        )
+        db.merchantRuleDao().upsert(
+            LocalMerchantRuleEntity(
+                id = "user_blue tokai",
+                keyword = "blue tokai",
+                categoryId = customCatId,
+                priority = 10,
+                isUserOverride = true,
+                updatedAtEpochMs = 1_732_630_000_000L
+            )
+        )
+        val expense = expenseRepository.saveOrUpdateExpense(
+            existingId = null,
+            amountPaise = 35_000L,
+            merchant = "Blue Tokai",
+            categoryId = customCatId,
+            occurredAtEpochMs = 1_732_630_020_000L,
+            paymentInstrument = "UPI",
+            notes = null,
+            status = "CONFIRMED",
+            rememberMerchantCategory = false
+        )
+        db.expenseDao().markSynced(listOf(expense.id))
+
+        server.enqueue(MockResponse().setResponseCode(204))
+        val res = categoryRepository.deleteCustomCategory(customCatId)
+        assertThat(res.isSuccess).isTrue()
+
+        assertThat(db.categoryDao().getAll().none { it.id == customCatId }).isTrue()
+        assertThat(db.merchantRuleDao().getAll().none { it.categoryId == customCatId }).isTrue()
+        val reassigned = db.expenseDao().getById(expense.id)!!
+        assertThat(reassigned.categoryId).isEqualTo("cat_other")
+        assertThat(reassigned.syncState).isEqualTo(ExpenseSyncState.PENDING_UPDATE)
+
+        val workInfos = WorkManager.getInstance(context)
+            .getWorkInfosForUniqueWork("one_time_expense_sync")
+            .get()
+        assertThat(workInfos).isNotEmpty()
+        assertThat(workInfos.any {
+            it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.RUNNING
+        }).isTrue()
     }
 
     private suspend fun com.tracker.mvp.data.local.dao.UnparsedSmsDao.getAllForTest() =

@@ -4,12 +4,15 @@ import com.tracker.mvp.data.local.DatabaseSeeder
 import com.tracker.mvp.data.local.dao.CategoryDao
 import com.tracker.mvp.data.local.dao.ExpenseDao
 import com.tracker.mvp.data.local.dao.MerchantRuleDao
+import com.tracker.mvp.data.local.entity.ExpenseSyncState
 import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
 import com.tracker.mvp.data.remote.ApiService
 import com.tracker.mvp.data.remote.dto.CreateCategoryRequestDto
+import com.tracker.mvp.data.worker.WorkScheduler
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -19,7 +22,8 @@ class CategoryRepository @Inject constructor(
     private val categoryDao: CategoryDao,
     private val merchantRuleDao: MerchantRuleDao,
     private val expenseDao: ExpenseDao,
-    private val databaseSeeder: DatabaseSeeder
+    private val databaseSeeder: DatabaseSeeder,
+    private val workScheduler: WorkScheduler
 ) {
     fun observeCategories(): Flow<List<LocalCategoryEntity>> = categoryDao.observeAll()
 
@@ -46,6 +50,15 @@ class CategoryRepository @Inject constructor(
             categoryDao.upsertAll(remoteCats)
         }
 
+        val pendingOutbox = expenseDao.getBySyncState(ExpenseSyncState.PENDING_CREATE, 500) +
+            expenseDao.getBySyncState(ExpenseSyncState.PENDING_UPDATE, 500)
+        val pendingOverridePairs = pendingOutbox.map {
+            it.merchant.trim().lowercase(Locale.ROOT) to it.categoryId
+        }.toSet()
+        val preservedPendingOverrides = merchantRuleDao.getAll().filter {
+            it.isUserOverride && (it.keyword.trim().lowercase(Locale.ROOT) to it.categoryId) in pendingOverridePairs
+        }
+
         val remoteRules = apiService.listMerchantRules().map {
             val updatedMs = runCatching { Instant.parse(it.updatedAt).toEpochMilli() }
                 .getOrDefault(System.currentTimeMillis())
@@ -59,8 +72,18 @@ class CategoryRepository @Inject constructor(
             )
         }
         if (remoteRules.isNotEmpty()) {
+            val remoteUserOverrideKeywords = remoteRules
+                .filter { it.isUserOverride }
+                .map { it.keyword.trim().lowercase(Locale.ROOT) }
+                .toSet()
+            val rulesToKeep = preservedPendingOverrides.filter {
+                it.keyword.trim().lowercase(Locale.ROOT) !in remoteUserOverrideKeywords
+            }
             merchantRuleDao.deleteAll()
             merchantRuleDao.upsertAll(remoteRules)
+            if (rulesToKeep.isNotEmpty()) {
+                merchantRuleDao.upsertAll(rulesToKeep)
+            }
         }
     }
 
@@ -87,7 +110,9 @@ class CategoryRepository @Inject constructor(
                 error("Failed to delete category (${response.code()})")
             }
             expenseDao.reassignCategoryToOther(categoryId, System.currentTimeMillis())
+            merchantRuleDao.deleteByCategoryId(categoryId)
             categoryDao.deleteById(categoryId)
+            workScheduler.enqueueExpenseSync()
         }
     }
 }

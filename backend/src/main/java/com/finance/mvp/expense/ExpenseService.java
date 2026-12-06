@@ -15,7 +15,6 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,34 +24,23 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.UUID;
 
 @Service
 public class ExpenseService {
 
-    private static final String UPSERT_MERCHANT_RULE_SQL = """
-        INSERT INTO merchant_category_rules (id, user_id, keyword, category_id, priority, updated_at)
-        VALUES (?, ?, ?, ?, 10, NOW())
-        ON CONFLICT (user_id, keyword) WHERE user_id IS NOT NULL
-        DO UPDATE SET category_id = EXCLUDED.category_id, priority = 10, updated_at = NOW()
-        """;
-
     private final ExpenseRepository expenseRepository;
     private final ExpenseBatchRepository expenseBatchRepository;
     private final CategoryRepository categoryRepository;
-    private final JdbcTemplate jdbcTemplate;
 
     public ExpenseService(
         ExpenseRepository expenseRepository,
         ExpenseBatchRepository expenseBatchRepository,
-        CategoryRepository categoryRepository,
-        JdbcTemplate jdbcTemplate
+        CategoryRepository categoryRepository
     ) {
         this.expenseRepository = expenseRepository;
         this.expenseBatchRepository = expenseBatchRepository;
         this.categoryRepository = categoryRepository;
-        this.jdbcTemplate = jdbcTemplate;
     }
 
     public ExpenseBatchResponse ingestBatch(AuthenticatedUser user, ExpenseBatchRequest request) {
@@ -149,16 +137,7 @@ public class ExpenseService {
         entity = expenseRepository.saveAndFlush(entity);
 
         if (Boolean.TRUE.equals(request.rememberMerchantCategory())) {
-            String keyword = entity.getMerchant().trim().toLowerCase(Locale.ROOT);
-            if (!keyword.isEmpty() && !"unknown merchant".equals(keyword)) {
-                jdbcTemplate.update(
-                    UPSERT_MERCHANT_RULE_SQL,
-                    UUID.randomUUID(),
-                    user.userId(),
-                    keyword,
-                    entity.getCategoryId()
-                );
-            }
+            expenseBatchRepository.upsertUserMerchantRule(user.userId(), entity.getMerchant(), entity.getCategoryId());
         }
 
         return ExpenseDto.from(entity);

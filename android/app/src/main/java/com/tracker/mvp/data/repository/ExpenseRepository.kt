@@ -258,13 +258,23 @@ class ExpenseRepository @Inject constructor(
                     occurredAt = Instant.ofEpochMilli(e.occurredAtEpochMs).toString(),
                     parserRuleKey = e.parserRuleKey,
                     parseConfidence = e.parseConfidence,
-                    notes = e.notes
+                    notes = e.notes,
+                    rememberMerchantCategory = hasUserOverrideFor(e.merchant, e.categoryId)
                 )
             }
             val resp = apiService.ingestExpenseBatch(ExpenseBatchRequestDto(batchItems))
-            val syncedIds = resp.createdIds + resp.duplicateIds
-            if (syncedIds.isNotEmpty()) {
-                expenseDao.markSynced(syncedIds)
+            val directSyncedIds = mutableListOf<String>()
+            directSyncedIds.addAll(resp.createdIds)
+            for (dupId in resp.duplicateIds) {
+                val serverId = resp.duplicateServerIds[dupId]
+                if (serverId != null && serverId != dupId) {
+                    reconcileClientDuplicate(dupId, serverId)
+                } else {
+                    directSyncedIds.add(dupId)
+                }
+            }
+            if (directSyncedIds.isNotEmpty()) {
+                expenseDao.markSynced(directSyncedIds)
             }
             if (resp.errors.isNotEmpty()) {
                 for (err in resp.errors) {
@@ -323,10 +333,28 @@ class ExpenseRepository @Inject constructor(
             latestServerTime = resp.serverTime
             val merged = resp.items.mapNotNull { remote ->
                 val existing = expenseDao.getById(remote.id)
-                if (existing != null && existing.syncState != ExpenseSyncState.SYNCED) {
-                    null // Keep unpushed local changes
+                if (existing != null) {
+                    if (existing.syncState != ExpenseSyncState.SYNCED) {
+                        null // Keep unpushed local changes
+                    } else {
+                        remote.toLocalEntity(existing)
+                    }
                 } else {
-                    remote.toLocalEntity(existing)
+                    val fpMatch = remote.smsFingerprint
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { expenseDao.getByFingerprint(it) }
+                    if (fpMatch != null) {
+                        unparsedSmsDao.relinkExpenseId(fpMatch.id, remote.id)
+                        if (fpMatch.syncState == ExpenseSyncState.PENDING_CREATE || fpMatch.syncState == ExpenseSyncState.SYNCED) {
+                            expenseDao.deleteById(fpMatch.id)
+                            remote.toLocalEntity(fpMatch)
+                        } else {
+                            expenseDao.updateId(fpMatch.id, remote.id)
+                            null
+                        }
+                    } else {
+                        remote.toLocalEntity(null)
+                    }
                 }
             }
             if (merged.isNotEmpty()) {
@@ -336,6 +364,25 @@ class ExpenseRepository @Inject constructor(
             page++
         }
         syncPreferences.setLastExpensePullIso(latestServerTime)
+    }
+
+    private suspend fun reconcileClientDuplicate(clientId: String, serverId: String) {
+        val local = expenseDao.getById(clientId) ?: return
+        val existingServer = expenseDao.getById(serverId)
+        if (existingServer != null) {
+            if (existingServer.rawSmsBody == null && local.rawSmsBody != null) {
+                expenseDao.upsert(
+                    existingServer.copy(
+                        rawSmsSender = existingServer.rawSmsSender ?: local.rawSmsSender,
+                        rawSmsBody = local.rawSmsBody
+                    )
+                )
+            }
+            expenseDao.deleteById(clientId)
+        } else {
+            expenseDao.updateIdAndMarkSynced(clientId, serverId)
+        }
+        unparsedSmsDao.relinkExpenseId(clientId, serverId)
     }
 
     private suspend fun hasUserOverrideFor(merchant: String, categoryId: String): Boolean {

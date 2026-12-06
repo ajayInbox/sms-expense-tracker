@@ -131,7 +131,7 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(firstResp.getBody().duplicateIds()).isEmpty();
         assertThat(firstResp.getBody().errors()).isEmpty();
 
-        // Retry same 20 items: 0 created, 20 duplicates
+        // Retry same 20 items: 0 created, 20 duplicates, no server ID remapping needed
         ResponseEntity<ExpenseBatchResponse> retryResp = restTemplate.exchange(
             "/api/v1/expenses/batch",
             HttpMethod.POST,
@@ -142,8 +142,9 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(retryResp.getBody()).isNotNull();
         assertThat(retryResp.getBody().createdIds()).isEmpty();
         assertThat(retryResp.getBody().duplicateIds()).hasSize(20);
+        assertThat(retryResp.getBody().duplicateServerIds()).isEmpty();
 
-        // New UUID with colliding smsFingerprint -> treated as duplicate
+        // New UUID with colliding smsFingerprint -> treated as duplicate and mapped to canonical server ID
         UUID collidingId = UUID.randomUUID();
         ExpenseBatchItemRequest collidingItem = new ExpenseBatchItemRequest(
             collidingId,
@@ -171,6 +172,8 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(fpCollisionResp.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(fpCollisionResp.getBody().createdIds()).isEmpty();
         assertThat(fpCollisionResp.getBody().duplicateIds()).containsExactly(collidingId);
+        assertThat(fpCollisionResp.getBody().duplicateServerIds())
+            .containsEntry(collidingId, items.get(0).id());
 
         // Sending rawSmsBody is strictly rejected
         HttpHeaders jsonHeaders = new HttpHeaders();
@@ -307,6 +310,50 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
             new ParameterizedTypeReference<>() {}
         );
         assertThat(afterSoftDelete.getBody().items()).noneMatch(e -> e.id().equals(expenseId));
+    }
+
+    @Test
+    void batchExpenseUploadWithRememberMerchantCategoryPersistsUserRule() {
+        HttpHeaders userHeaders = registerAndAuthUser();
+        UUID manualExpenseId = UUID.randomUUID();
+        ExpenseBatchItemRequest manualItem = new ExpenseBatchItemRequest(
+            manualExpenseId,
+            null,
+            ExpenseStatus.CONFIRMED,
+            ExpenseSource.MANUAL,
+            42000L,
+            "INR",
+            ExpenseDirection.DEBIT,
+            "Third Wave Coffee",
+            "UPI",
+            null,
+            "cat_food",
+            Instant.parse("2026-11-26T11:00:00Z"),
+            null,
+            ParseConfidence.HIGH,
+            "Cold brew",
+            true
+        );
+
+        ResponseEntity<ExpenseBatchResponse> batchResp = restTemplate.exchange(
+            "/api/v1/expenses/batch",
+            HttpMethod.POST,
+            new HttpEntity<>(new ExpenseBatchRequest(List.of(manualItem)), userHeaders),
+            ExpenseBatchResponse.class
+        );
+        assertThat(batchResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(batchResp.getBody().createdIds()).containsExactly(manualExpenseId);
+
+        ResponseEntity<List<MerchantRuleDto>> merchantRules = restTemplate.exchange(
+            "/api/v1/merchant-rules",
+            HttpMethod.GET,
+            new HttpEntity<>(userHeaders),
+            new ParameterizedTypeReference<>() {}
+        );
+        assertThat(merchantRules.getBody())
+            .anyMatch(r -> r.keyword().equals("third wave coffee")
+                && r.categoryId().equals("cat_food")
+                && r.isUserOverride());
     }
 
     @Test

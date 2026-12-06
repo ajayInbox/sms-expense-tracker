@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.google.common.truth.Truth.assertThat
+import com.tracker.mvp.data.local.prefs.SecretKeyProvider
 import com.tracker.mvp.data.local.prefs.StoredSession
 import com.tracker.mvp.data.local.prefs.TokenStorage
 import com.tracker.mvp.data.remote.AuthInterceptor
@@ -26,6 +27,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import retrofit2.Retrofit
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
+import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
@@ -41,7 +43,8 @@ class TokenRefreshAuthenticatorTest {
         server = MockWebServer()
         server.start()
 
-        tokenStorage = TokenStorage(context)
+        val aesKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
+        tokenStorage = TokenStorage(context, SecretKeyProvider { aesKey })
         tokenStorage.saveSession(
             StoredSession("expired-access", "valid-refresh", "u1", "a@b.com", "Alice")
         )

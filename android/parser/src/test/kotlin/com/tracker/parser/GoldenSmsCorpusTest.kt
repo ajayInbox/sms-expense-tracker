@@ -91,6 +91,20 @@ class GoldenSmsCorpusTest {
                 "ICICI Card XX1234 used for INR 1,299.00 at Uber"
             )
         ).isEqualTo(SmsPreFilter.PreFilterResult.Pass)
+
+        assertThat(
+            SmsPreFilter.evaluate(
+                "AD-HDFCBK",
+                "Autopay of INR: 499.00 from A/c XX4821 for Netflix. Offer valid on annual plans."
+            )
+        ).isEqualTo(SmsPreFilter.PreFilterResult.Pass)
+
+        assertThat(
+            SmsPreFilter.evaluate(
+                "VM-AXISBK",
+                "500.00 INR debited from A/c XX8899 at Reversed Coffee. Report at https://axis.in/failed"
+            )
+        ).isEqualTo(SmsPreFilter.PreFilterResult.Pass)
     }
 
     @Test

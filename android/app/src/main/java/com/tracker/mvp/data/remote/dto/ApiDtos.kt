@@ -84,7 +84,8 @@ data class ExpenseBatchItemDto(
     val occurredAt: String,
     val parserRuleKey: String?,
     val parseConfidence: String = "HIGH",
-    val notes: String? = null
+    val notes: String? = null,
+    val rememberMerchantCategory: Boolean? = null
 )
 
 @Serializable
@@ -103,7 +104,8 @@ data class BatchItemErrorDto(
 data class ExpenseBatchResponseDto(
     val createdIds: List<String>,
     val duplicateIds: List<String>,
-    val errors: List<BatchItemErrorDto> = emptyList()
+    val errors: List<BatchItemErrorDto> = emptyList(),
+    val duplicateServerIds: Map<String, String> = emptyMap()
 )
 
 @Serializable
