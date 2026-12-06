@@ -28,10 +28,40 @@ data class StoredSession(
     val userName: String
 )
 
+fun interface SecretKeyProvider {
+    fun getOrCreateKey(): SecretKey
+}
+
+private object AndroidKeyStoreKeyProvider : SecretKeyProvider {
+    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
+    private const val KEY_ALIAS = "sms_expense_token_aes_key"
+
+    override fun getOrCreateKey(): SecretKey {
+        val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+        return (keyStore.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
+            val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+            generator.init(spec)
+            generator.generateKey()
+        }
+    }
+}
+
 @Singleton
-class TokenStorage @Inject constructor(
-    @ApplicationContext context: Context
+class TokenStorage internal constructor(
+    context: Context,
+    private val keyProvider: SecretKeyProvider
 ) {
+    @Inject
+    constructor(@ApplicationContext context: Context) : this(context, AndroidKeyStoreKeyProvider)
+
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     private val _sessionFlow = MutableStateFlow(readSessionSync())
@@ -42,9 +72,11 @@ class TokenStorage @Inject constructor(
 
     @Synchronized
     fun saveSession(session: StoredSession) {
+        val encryptedAccess = encrypt(session.accessToken)
+        val encryptedRefresh = encrypt(session.refreshToken)
         prefs.edit()
-            .putString(KEY_ACCESS_TOKEN, encrypt(session.accessToken))
-            .putString(KEY_REFRESH_TOKEN, encrypt(session.refreshToken))
+            .putString(KEY_ACCESS_TOKEN, encryptedAccess)
+            .putString(KEY_REFRESH_TOKEN, encryptedRefresh)
             .putString(KEY_USER_ID, session.userId)
             .putString(KEY_USER_EMAIL, session.userEmail)
             .putString(KEY_USER_NAME, session.userName)
@@ -54,8 +86,17 @@ class TokenStorage @Inject constructor(
 
     @Synchronized
     fun updateTokens(accessToken: String, refreshToken: String) {
-        val current = readSessionSync() ?: return
-        saveSession(current.copy(accessToken = accessToken, refreshToken = refreshToken))
+        val current = readSessionSync()
+        if (current == null) {
+            clear(emitExpired = true)
+            throw IllegalStateException("Stored session unavailable or decryption failed")
+        }
+        try {
+            saveSession(current.copy(accessToken = accessToken, refreshToken = refreshToken))
+        } catch (e: Throwable) {
+            clear(emitExpired = true)
+            throw e
+        }
     }
 
     @Synchronized
@@ -77,8 +118,14 @@ class TokenStorage @Inject constructor(
     }
 
     private fun readSessionSync(): StoredSession? {
-        val access = prefs.getString(KEY_ACCESS_TOKEN, null)?.let(::decrypt) ?: return null
-        val refresh = prefs.getString(KEY_REFRESH_TOKEN, null)?.let(::decrypt) ?: return null
+        val rawAccess = prefs.getString(KEY_ACCESS_TOKEN, null) ?: return null
+        val rawRefresh = prefs.getString(KEY_REFRESH_TOKEN, null) ?: return null
+        val access = decrypt(rawAccess)
+        val refresh = decrypt(rawRefresh)
+        if (access == null || refresh == null) {
+            prefs.edit().clear().apply()
+            return null
+        }
         val userId = prefs.getString(KEY_USER_ID, null) ?: return null
         val email = prefs.getString(KEY_USER_EMAIL, null) ?: return null
         val name = prefs.getString(KEY_USER_NAME, null) ?: return null
@@ -87,7 +134,7 @@ class TokenStorage @Inject constructor(
 
     private fun encrypt(plainText: String): String {
         return try {
-            val key = getOrCreateKey() ?: return plainText
+            val key = keyProvider.getOrCreateKey()
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, key)
             val iv = cipher.iv
@@ -97,17 +144,19 @@ class TokenStorage @Inject constructor(
             System.arraycopy(iv, 0, combined, 1, iv.size)
             System.arraycopy(encrypted, 0, combined, 1 + iv.size, encrypted.size)
             ENC_PREFIX + Base64.encodeToString(combined, Base64.NO_WRAP)
-        } catch (_: Throwable) {
-            plainText
+        } catch (e: Throwable) {
+            throw IllegalStateException("Secure token encryption failed; refusing to store plaintext tokens", e)
         }
     }
 
     private fun decrypt(stored: String): String? {
-        if (!stored.startsWith(ENC_PREFIX)) return stored
+        if (!stored.startsWith(ENC_PREFIX)) return null
         return try {
-            val key = getOrCreateKey() ?: return null
+            val key = keyProvider.getOrCreateKey()
             val raw = Base64.decode(stored.removePrefix(ENC_PREFIX), Base64.NO_WRAP)
-            val ivLen = raw[0].toInt()
+            if (raw.isEmpty()) return null
+            val ivLen = raw[0].toInt() and 0xFF
+            if (ivLen <= 0 || raw.size <= 1 + ivLen) return null
             val iv = raw.copyOfRange(1, 1 + ivLen)
             val cipherText = raw.copyOfRange(1 + ivLen, raw.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -118,31 +167,8 @@ class TokenStorage @Inject constructor(
         }
     }
 
-    private fun getOrCreateKey(): SecretKey? {
-        return try {
-            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-            (keyStore.getKey(KEY_ALIAS, null) as? SecretKey) ?: run {
-                val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER)
-                val spec = KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build()
-                generator.init(spec)
-                generator.generateKey()
-            }
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
     companion object {
         private const val PREFS_NAME = "secure_token_storage"
-        private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
-        private const val KEY_ALIAS = "sms_expense_token_aes_key"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val ENC_PREFIX = "enc:v1:"
 

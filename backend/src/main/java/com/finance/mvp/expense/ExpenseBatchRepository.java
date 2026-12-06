@@ -12,8 +12,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.Timestamp;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 @Repository
@@ -26,6 +28,13 @@ public class ExpenseBatchRepository {
             occurred_at, parser_rule_key, parse_confidence, notes, deleted, created_at, updated_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, NOW(), NOW())
         ON CONFLICT DO NOTHING
+        """;
+
+    private static final String UPSERT_MERCHANT_RULE_SQL = """
+        INSERT INTO merchant_category_rules (id, user_id, keyword, category_id, priority, updated_at)
+        VALUES (?, ?, ?, ?, 10, NOW())
+        ON CONFLICT (user_id, keyword) WHERE user_id IS NOT NULL
+        DO UPDATE SET category_id = EXCLUDED.category_id, priority = 10, updated_at = NOW()
         """;
 
     private final JdbcTemplate jdbcTemplate;
@@ -41,6 +50,7 @@ public class ExpenseBatchRepository {
         List<UUID> createdIds = new ArrayList<>();
         List<UUID> duplicateIds = new ArrayList<>();
         List<BatchItemError> errors = new ArrayList<>();
+        Map<UUID, UUID> duplicateServerIds = new LinkedHashMap<>();
 
         for (ExpenseBatchItemRequest item : items) {
             if (!categoryRepository.isAccessibleToUser(item.categoryId(), userId)) {
@@ -79,11 +89,62 @@ public class ExpenseBatchRepository {
 
             if (inserted > 0) {
                 createdIds.add(item.id());
+                if (Boolean.TRUE.equals(item.rememberMerchantCategory())) {
+                    upsertUserMerchantRule(userId, item.merchant(), item.categoryId());
+                }
             } else {
-                duplicateIds.add(item.id());
+                UUID existingServerId = findExistingExpenseId(userId, item.id(), fingerprint);
+                if (existingServerId != null) {
+                    duplicateIds.add(item.id());
+                    if (!existingServerId.equals(item.id())) {
+                        duplicateServerIds.put(item.id(), existingServerId);
+                    }
+                } else {
+                    errors.add(new BatchItemError(item.id(), "ID_CONFLICT", "Expense ID conflicts with an existing record"));
+                }
             }
         }
 
-        return new ExpenseBatchResponse(createdIds, duplicateIds, errors);
+        return new ExpenseBatchResponse(createdIds, duplicateIds, errors, duplicateServerIds);
+    }
+
+    public void upsertUserMerchantRule(UUID userId, String merchant, String categoryId) {
+        if (merchant == null) {
+            return;
+        }
+        String keyword = merchant.trim().toLowerCase(Locale.ROOT);
+        if (!keyword.isEmpty() && !"unknown merchant".equals(keyword)) {
+            jdbcTemplate.update(
+                UPSERT_MERCHANT_RULE_SQL,
+                UUID.randomUUID(),
+                userId,
+                keyword,
+                categoryId
+            );
+        }
+    }
+
+    private UUID findExistingExpenseId(UUID userId, UUID itemId, String fingerprint) {
+        List<UUID> matches = fingerprint != null
+            ? jdbcTemplate.query(
+                """
+                SELECT id FROM expenses
+                WHERE user_id = ? AND (id = ? OR sms_fingerprint = ?)
+                ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
+                LIMIT 1
+                """,
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                userId,
+                itemId,
+                fingerprint,
+                itemId
+            )
+            : jdbcTemplate.query(
+                "SELECT id FROM expenses WHERE user_id = ? AND id = ? LIMIT 1",
+                (rs, rowNum) -> rs.getObject("id", UUID.class),
+                userId,
+                itemId
+            );
+        return matches.isEmpty() ? null : matches.get(0);
     }
 }

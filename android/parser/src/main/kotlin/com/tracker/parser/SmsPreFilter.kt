@@ -14,23 +14,24 @@ object SmsPreFilter {
     private val OTP_PATTERN = Pattern.compile(
         "(?i)\\b(otp|one time password|verification code|cvv|mpin|secret code|do not share)\\b"
     )
+    private val URL_PATTERN = Pattern.compile("(?i)https?://\\S+")
     private val FAILED_PATTERN = Pattern.compile(
-        "(?i)\\b(failed|declined|unsuccessful|could not be processed|insufficient balance|rejected|reversed)\\b"
+        "(?i)\\b(failed|declined|unsuccessful|could not be processed|insufficient balance|rejected)\\b|(?:\\b(?:is|was|has been|will be|being)\\s+reversed\\b|\\breversed\\s+(?:to|back|for|due|in)\\b)"
     )
     private val STRICT_PROMO_PATTERN = Pattern.compile(
-        "(?i)\\b(statement is generated|min due|total due|pre-approved|apply now|cashback up to|offer valid|emi available)\\b"
+        "(?i)\\b(statement is generated|min due|total due|pre-approved|apply now|emi available)\\b"
     )
     private val SOFT_PROMO_PATTERN = Pattern.compile(
-        "(?i)\\b(due on|kyc|click here)\\b"
+        "(?i)\\b(due on|kyc|click here|cashback up to|offer valid)\\b"
     )
     private val BALANCE_ENQUIRY_PATTERN = Pattern.compile(
         "(?i)\\b(available balance is|avail bal is)\\b"
     )
     private val CURRENCY_CUE_PATTERN = Pattern.compile(
-        "(?i)(?:(?:rs[:.]?|inr[:.]?|₹)\\s*|(?:debited|deducted|paid|spent|charged)\\s+(?:by|of|for)\\s+)[0-9]"
+        "(?i)(?:(?:\\b(?:rs|inr)[.:\\s-]*|₹[\\s:-]*)[0-9]|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:(?:rs|inr)\\b|₹)|(?:debited|deducted|paid|spent|charged|withdrawn|autopay)\\s+(?:by|of|for)\\s+[0-9])"
     )
     private val DEBIT_CUE_PATTERN = Pattern.compile(
-        "(?i)\\b(debited|spent|paid|sent|deducted|withdrawn|purchase|txn of|transferred|charged|used|auto-debited|autodebited|debit of|payment of)\\b"
+        "(?i)\\b(debited|spent|paid|sent|deducted|withdrawn|purchase|txn of|transferred|charged|used|autopay|auto-debit|auto debit|auto-debited|autodebited|debit of|payment of)\\b"
     )
 
     fun evaluate(sender: String, body: String): PreFilterResult {
@@ -45,7 +46,8 @@ object SmsPreFilter {
         if (OTP_PATTERN.matcher(body).find()) {
             return PreFilterResult.Ignored("OTP_OR_AUTH")
         }
-        if (FAILED_PATTERN.matcher(body).find()) {
+        val bodyWithoutUrls = URL_PATTERN.matcher(body).replaceAll(" ")
+        if (FAILED_PATTERN.matcher(bodyWithoutUrls).find()) {
             return PreFilterResult.Ignored("FAILED_OR_DECLINED")
         }
         if (STRICT_PROMO_PATTERN.matcher(body).find()) {

@@ -27,6 +27,9 @@ interface MerchantRuleDao {
     @Query("DELETE FROM merchant_category_rules WHERE LOWER(keyword) = LOWER(:keyword) AND is_user_override = 1")
     suspend fun deleteUserOverrideByKeyword(keyword: String)
 
+    @Query("DELETE FROM merchant_category_rules WHERE category_id = :categoryId")
+    suspend fun deleteByCategoryId(categoryId: String)
+
     @Query("DELETE FROM merchant_category_rules")
     suspend fun deleteAll()
 }

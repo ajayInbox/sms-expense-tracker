@@ -14,6 +14,7 @@ import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 public final class ExpenseDtos {
@@ -37,8 +38,32 @@ public final class ExpenseDtos {
         @NotNull Instant occurredAt,
         @Size(max = 80) String parserRuleKey,
         ParseConfidence parseConfidence,
-        String notes
+        String notes,
+        Boolean rememberMerchantCategory
     ) {
+        public ExpenseBatchItemRequest(
+            UUID id,
+            String smsFingerprint,
+            ExpenseStatus status,
+            ExpenseSource source,
+            long amountPaise,
+            String currency,
+            ExpenseDirection direction,
+            String merchant,
+            String paymentInstrument,
+            String accountLast4,
+            String categoryId,
+            Instant occurredAt,
+            String parserRuleKey,
+            ParseConfidence parseConfidence,
+            String notes
+        ) {
+            this(
+                id, smsFingerprint, status, source, amountPaise, currency, direction, merchant,
+                paymentInstrument, accountLast4, categoryId, occurredAt, parserRuleKey,
+                parseConfidence, notes, null
+            );
+        }
     }
 
     public record ExpenseBatchRequest(
@@ -52,8 +77,16 @@ public final class ExpenseDtos {
     public record ExpenseBatchResponse(
         List<UUID> createdIds,
         List<UUID> duplicateIds,
-        List<BatchItemError> errors
+        List<BatchItemError> errors,
+        Map<UUID, UUID> duplicateServerIds
     ) {
+        public ExpenseBatchResponse(
+            List<UUID> createdIds,
+            List<UUID> duplicateIds,
+            List<BatchItemError> errors
+        ) {
+            this(createdIds, duplicateIds, errors, Map.of());
+        }
     }
 
     public record PatchExpenseRequest(

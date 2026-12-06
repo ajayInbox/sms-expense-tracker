@@ -51,6 +51,9 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses WHERE id = :id LIMIT 1")
     suspend fun getById(id: String): LocalExpenseEntity?
 
+    @Query("SELECT * FROM expenses WHERE sms_fingerprint = :fingerprint LIMIT 1")
+    suspend fun getByFingerprint(fingerprint: String): LocalExpenseEntity?
+
     @Query("SELECT EXISTS(SELECT 1 FROM expenses WHERE sms_fingerprint = :fingerprint)")
     suspend fun existsByFingerprint(fingerprint: String): Boolean
 
@@ -81,7 +84,16 @@ interface ExpenseDao {
     @Query("UPDATE expenses SET sync_state = 'SYNCED', sync_error = NULL WHERE id IN (:ids)")
     suspend fun markSynced(ids: List<String>)
 
-    @Query("UPDATE expenses SET category_id = 'cat_other', sync_state = CASE WHEN sync_state = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END, updated_at_epoch_ms = :nowMs WHERE category_id = :categoryId")
+    @Query("UPDATE expenses SET id = :serverId, sync_state = 'SYNCED', sync_error = NULL WHERE id = :clientId")
+    suspend fun updateIdAndMarkSynced(clientId: String, serverId: String)
+
+    @Query("UPDATE expenses SET id = :serverId WHERE id = :clientId")
+    suspend fun updateId(clientId: String, serverId: String)
+
+    @Query("DELETE FROM expenses WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("UPDATE expenses SET category_id = 'cat_other', sync_state = CASE WHEN sync_state = 'PENDING_CREATE' THEN 'PENDING_CREATE' ELSE 'PENDING_UPDATE' END, sync_error = NULL, updated_at_epoch_ms = :nowMs WHERE category_id = :categoryId")
     suspend fun reassignCategoryToOther(categoryId: String, nowMs: Long)
 
     @Query("DELETE FROM expenses")
