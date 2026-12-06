@@ -391,6 +391,22 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
         );
         assertThat(piiReject.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
 
+        ResponseEntity<ApiError> unmaskedPhoneReject = restTemplate.exchange(
+            "/api/v1/unparsed-reports",
+            HttpMethod.POST,
+            new HttpEntity<>(new SubmitUnparsedReportRequest("AD-AXISBK-S", "Spent INR 8888 using Axis Bank Credit Card no. XX0000. SMS BLOCK 0000 to +919876543210.", "NO_MATCHING_RULE", 10L), userHeaders),
+            ApiError.class
+        );
+        assertThat(unmaskedPhoneReject.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+
+        ResponseEntity<SubmitUnparsedReportResponse> maskedPhoneAccept = restTemplate.exchange(
+            "/api/v1/unparsed-reports",
+            HttpMethod.POST,
+            new HttpEntity<>(new SubmitUnparsedReportRequest("AD-AXISBK-S", "Spent INR 8888 using Axis Bank Credit Card no. XX0000 on 11-01-25 21:44:27 IST at Flipkart. Avl limit: INR 88888.88. Not you? SMS BLOCK 0000 to +919999999999.", "NO_MATCHING_RULE", 10L), userHeaders),
+            SubmitUnparsedReportResponse.class
+        );
+        assertThat(maskedPhoneAccept.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+
         ResponseEntity<ApiError> otpReject = restTemplate.exchange(
             "/api/v1/unparsed-reports",
             HttpMethod.POST,

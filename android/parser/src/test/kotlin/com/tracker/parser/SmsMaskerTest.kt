@@ -40,4 +40,15 @@ class SmsMaskerTest {
         assertThat(masked).contains("ending 0000")
         assertThat(masked).contains("11-Jan-25")
     }
+
+    @Test
+    fun `masks block footer card last4 and preserves +919999999999 phone mask`() {
+        val raw = "Spent INR 1299 using Axis Bank Credit Card no. XX6151 on 06-12-26 21:44:27 IST at Flipkart. " +
+            "Avl limit: INR 50000.00. Not you? SMS BLOCK 6151 to +919876543210."
+        val masked = SmsMasker.mask(raw)
+
+        assertThat(masked).doesNotContain("6151")
+        assertThat(masked).doesNotContain("9876543210")
+        assertThat(masked).contains("SMS BLOCK 0000 to +919999999999.")
+    }
 }

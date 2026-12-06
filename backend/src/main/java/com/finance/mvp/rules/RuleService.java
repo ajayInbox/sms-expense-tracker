@@ -332,7 +332,12 @@ public class RuleService {
         while (digitsMatcher.find()) {
             String digits = digitsMatcher.group();
             boolean allNines = digits.chars().allMatch(ch -> ch == '9');
-            if (!allNines) {
+            boolean maskedIndianPhone = digitsMatcher.start() > 0
+                && maskedBody.charAt(digitsMatcher.start() - 1) == '+'
+                && digits.startsWith("91")
+                && digits.length() >= 12
+                && digits.substring(2).chars().allMatch(ch -> ch == '9');
+            if (!allNines && !maskedIndianPhone) {
                 throw new ApiException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "UNMASKED_PII_DETECTED",
