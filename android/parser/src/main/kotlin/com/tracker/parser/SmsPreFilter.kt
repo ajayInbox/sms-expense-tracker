@@ -24,17 +24,23 @@ object SmsPreFilter {
     private val SOFT_PROMO_PATTERN = Pattern.compile(
         "(?i)\\b(due on|kyc|click here|cashback up to|offer valid)\\b"
     )
+    private val STRICT_CREDIT_PROMO_PATTERN = Pattern.compile(
+        "(?i)\\b(due on|cashback up to|offer valid)\\b"
+    )
     private val BALANCE_ENQUIRY_PATTERN = Pattern.compile(
         "(?i)\\b(available balance is|avail bal is)\\b"
     )
     private val CURRENCY_CUE_PATTERN = Pattern.compile(
-        "(?i)(?:(?:\\b(?:rs|inr)[.:\\s-]*|₹[\\s:-]*)[0-9]|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:(?:rs|inr)\\b|₹)|(?:debited|deducted|paid|spent|charged|withdrawn|autopay)\\s+(?:by|of|for)\\s+[0-9])"
+        "(?i)(?:(?:\\b(?:rs|inr)[.:\\s-]*|₹[\\s:-]*)[0-9]|[0-9][0-9,]*(?:\\.[0-9]{1,2})?\\s*(?:(?:rs|inr)\\b|₹)|(?:debited|credited|deducted|paid|spent|charged|withdrawn|refunded|deposited|received|autopay)\\s+(?:by|of|for)\\s+[0-9])"
     )
     private val DEBIT_CUE_PATTERN = Pattern.compile(
         "(?i)\\b(debited|spent|paid|sent|deducted|withdrawn|purchase|txn of|transferred|charged|used|autopay|auto-debit|auto debit|auto-debited|autodebited|debit of|payment of)\\b"
     )
+    private val CREDIT_CUE_PATTERN = Pattern.compile(
+        "(?i)(?:\\b(?:credited|refund|refunded|cashback|deposited|credit of)\\b|\\breceived\\s+(?:rs\\.?|inr|₹|payment|refund|cashback)\\b)"
+    )
 
-    fun evaluate(sender: String, body: String): PreFilterResult {
+    fun evaluate(sender: String, body: String, includeCredits: Boolean = true): PreFilterResult {
         val compactSender = sender.trim().replace(SENDER_STRIP_REGEX, "")
         if (compactSender.isEmpty() || PERSONAL_NUMBER_PATTERN.matcher(compactSender).matches()) {
             return PreFilterResult.Ignored("PERSONAL_NUMBER")
@@ -55,15 +61,20 @@ object SmsPreFilter {
         }
 
         val hasDebitCue = DEBIT_CUE_PATTERN.matcher(body).find()
-        if (SOFT_PROMO_PATTERN.matcher(body).find() && !hasDebitCue) {
+        val hasCreditCue = includeCredits &&
+            CREDIT_CUE_PATTERN.matcher(body).find() &&
+            !STRICT_CREDIT_PROMO_PATTERN.matcher(body).find()
+        val hasTransactionCue = hasDebitCue || hasCreditCue
+
+        if (SOFT_PROMO_PATTERN.matcher(body).find() && !hasTransactionCue) {
             return PreFilterResult.Ignored("PROMO_OR_REMINDER")
         }
-        if (BALANCE_ENQUIRY_PATTERN.matcher(body).find() && !hasDebitCue) {
+        if (BALANCE_ENQUIRY_PATTERN.matcher(body).find() && !hasTransactionCue) {
             return PreFilterResult.Ignored("BALANCE_ENQUIRY")
         }
 
         val hasCurrencyCue = CURRENCY_CUE_PATTERN.matcher(body).find()
-        if (!hasCurrencyCue || !hasDebitCue) {
+        if (!hasCurrencyCue || !hasTransactionCue) {
             return PreFilterResult.Ignored("NOT_A_DEBIT_ALERT")
         }
 

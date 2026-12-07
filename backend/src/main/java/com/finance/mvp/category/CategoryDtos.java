@@ -39,6 +39,12 @@ public final class CategoryDtos {
     ) {
     }
 
+    public record UpsertMerchantRuleRequest(
+        @NotBlank @Size(max = 120) String keyword,
+        @NotBlank @Size(max = 64) String categoryId
+    ) {
+    }
+
     public record MerchantRuleDto(
         UUID id,
         String keyword,

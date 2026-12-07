@@ -4,6 +4,7 @@ import com.tracker.mvp.data.local.dao.CategoryDao
 import com.tracker.mvp.data.local.dao.ExpenseDao
 import java.math.BigDecimal
 import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -16,14 +17,31 @@ class ExportCsvUseCase @Inject constructor(
     private val categoryDao: CategoryDao
 ) {
     suspend operator fun invoke(month: YearMonth, zoneId: ZoneId = ZoneId.systemDefault()): String {
-        val startMs = month.atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
-        val endMs = month.plusMonths(1).atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        return invoke(
+            startDate = month.atDay(1),
+            endDateInclusive = month.atEndOfMonth(),
+            zoneId = zoneId
+        )
+    }
+
+    suspend operator fun invoke(
+        startDate: LocalDate,
+        endDateInclusive: LocalDate,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): String {
+        val (fromDate, toDate) = if (endDateInclusive.isBefore(startDate)) {
+            endDateInclusive to startDate
+        } else {
+            startDate to endDateInclusive
+        }
+        val startMs = fromDate.atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val endMs = toDate.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
         val expenses = expenseDao.getConfirmedBetween(startMs, endMs)
         val categories = categoryDao.getAll().associateBy { it.id }
 
         val formatter = DateTimeFormatter.ISO_OFFSET_DATE_TIME.withZone(zoneId)
         val sb = StringBuilder()
-        sb.appendLine("Date,Merchant,Category,AmountINR,PaymentInstrument,Source,Notes")
+        sb.appendLine("Date,Merchant,Category,Direction,AmountINR,PaymentInstrument,Source,Notes")
         for (expense in expenses) {
             val dateStr = formatter.format(Instant.ofEpochMilli(expense.occurredAtEpochMs))
             val catName = categories[expense.categoryId]?.name ?: expense.categoryId
@@ -31,6 +49,7 @@ class ExportCsvUseCase @Inject constructor(
             sb.append(csvCell(dateStr)).append(',')
                 .append(csvCell(expense.merchant)).append(',')
                 .append(csvCell(catName)).append(',')
+                .append(csvCell(expense.direction)).append(',')
                 .append(csvCell(amountStr)).append(',')
                 .append(csvCell(expense.paymentInstrument.orEmpty())).append(',')
                 .append(csvCell(expense.source)).append(',')

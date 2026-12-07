@@ -9,10 +9,12 @@ import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
 import com.tracker.mvp.data.remote.ApiService
 import com.tracker.mvp.data.remote.dto.CreateCategoryRequestDto
+import com.tracker.mvp.data.remote.dto.UpsertMerchantRuleRequestDto
 import com.tracker.mvp.data.worker.WorkScheduler
 import kotlinx.coroutines.flow.Flow
 import java.time.Instant
 import java.util.Locale
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -113,6 +115,50 @@ class CategoryRepository @Inject constructor(
             merchantRuleDao.deleteByCategoryId(categoryId)
             categoryDao.deleteById(categoryId)
             workScheduler.enqueueExpenseSync()
+        }
+    }
+
+    suspend fun saveUserMerchantRule(keyword: String, categoryId: String): Result<LocalMerchantRuleEntity> {
+        val normalizedKeyword = keyword.trim().lowercase(Locale.ROOT)
+        if (normalizedKeyword.isEmpty() || normalizedKeyword == "unknown merchant") {
+            return Result.failure(IllegalArgumentException("Enter a valid merchant keyword"))
+        }
+        return runCatching {
+            val dto = apiService.upsertMerchantRule(
+                UpsertMerchantRuleRequestDto(
+                    keyword = normalizedKeyword,
+                    categoryId = categoryId
+                )
+            )
+            val updatedMs = runCatching { Instant.parse(dto.updatedAt).toEpochMilli() }
+                .getOrDefault(System.currentTimeMillis())
+            val entity = LocalMerchantRuleEntity(
+                id = dto.id,
+                keyword = dto.keyword,
+                categoryId = dto.categoryId,
+                priority = dto.priority,
+                isUserOverride = dto.isUserOverride,
+                updatedAtEpochMs = updatedMs
+            )
+            merchantRuleDao.deleteUserOverrideByKeyword(normalizedKeyword)
+            merchantRuleDao.upsert(entity)
+            entity
+        }
+    }
+
+    suspend fun deleteUserMerchantRule(rule: LocalMerchantRuleEntity): Result<Unit> {
+        if (!rule.isUserOverride) {
+            return Result.failure(IllegalStateException("Default merchant rules cannot be deleted"))
+        }
+        return runCatching {
+            val isServerUuid = runCatching { UUID.fromString(rule.id) }.isSuccess
+            if (isServerUuid) {
+                val response = apiService.deleteMerchantRule(rule.id)
+                if (!response.isSuccessful && response.code() != 404) {
+                    error("Failed to delete merchant rule (${response.code()})")
+                }
+            }
+            merchantRuleDao.deleteUserOverrideByKeyword(rule.keyword)
         }
     }
 }

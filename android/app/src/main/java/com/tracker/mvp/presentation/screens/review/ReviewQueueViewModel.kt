@@ -26,6 +26,7 @@ data class ReviewQueueUiState(
     val drafts: List<LocalExpenseEntity> = emptyList(),
     val dismissedDrafts: List<LocalExpenseEntity> = emptyList(),
     val unparsed: List<LocalUnparsedSmsEntity> = emptyList(),
+    val dismissedUnparsed: List<LocalUnparsedSmsEntity> = emptyList(),
     val categories: List<LocalCategoryEntity> = emptyList(),
     val highConfidenceDraftCount: Int = 0,
     val lastInboxSyncEpochMs: Long = 0L,
@@ -53,6 +54,7 @@ class ReviewQueueViewModel @Inject constructor(
         expenseRepository.observeDrafts(),
         expenseRepository.observeIgnoredDrafts(),
         expenseRepository.observePendingUnparsed(),
+        expenseRepository.observeDismissedUnparsed(),
         categoryRepository.observeCategories(),
         syncPreferences.preferencesFlow,
         isSyncingInbox,
@@ -67,17 +69,20 @@ class ReviewQueueViewModel @Inject constructor(
         @Suppress("UNCHECKED_CAST")
         val unparsed = values[2] as List<LocalUnparsedSmsEntity>
         @Suppress("UNCHECKED_CAST")
-        val categories = values[3] as List<LocalCategoryEntity>
-        val syncPrefs = values[4] as SyncPrefsSnapshot
-        val syncing = values[5] as Boolean
-        val syncMsg = values[6] as String?
-        val reporting = values[7] as Boolean
-        val err = values[8] as String?
+        val dismissedUnparsed = values[3] as List<LocalUnparsedSmsEntity>
+        @Suppress("UNCHECKED_CAST")
+        val categories = values[4] as List<LocalCategoryEntity>
+        val syncPrefs = values[5] as SyncPrefsSnapshot
+        val syncing = values[6] as Boolean
+        val syncMsg = values[7] as String?
+        val reporting = values[8] as Boolean
+        val err = values[9] as String?
 
         ReviewQueueUiState(
             drafts = drafts,
             dismissedDrafts = dismissed,
             unparsed = unparsed,
+            dismissedUnparsed = dismissedUnparsed,
             categories = categories,
             highConfidenceDraftCount = drafts.count { it.parseConfidence == "HIGH" },
             lastInboxSyncEpochMs = syncPrefs.lastInboxSyncEpochMs,
@@ -152,7 +157,8 @@ class ReviewQueueViewModel @Inject constructor(
         occurredAtEpochMs: Long,
         paymentInstrument: String?,
         notes: String?,
-        rememberMerchantCategory: Boolean
+        rememberMerchantCategory: Boolean,
+        direction: String = "DEBIT"
     ) {
         viewModelScope.launch {
             expenseRepository.saveOrUpdateExpense(
@@ -165,7 +171,8 @@ class ReviewQueueViewModel @Inject constructor(
                 notes = notes,
                 status = "CONFIRMED",
                 rememberMerchantCategory = rememberMerchantCategory,
-                linkedUnparsedId = linkedUnparsedId
+                linkedUnparsedId = linkedUnparsedId,
+                direction = direction
             )
             workScheduler.enqueueExpenseSync()
         }
@@ -178,9 +185,28 @@ class ReviewQueueViewModel @Inject constructor(
         }
     }
 
+    fun restoreExpense(expenseId: String) {
+        viewModelScope.launch {
+            expenseRepository.restoreDeletedExpense(expenseId)
+            workScheduler.enqueueExpenseSync()
+        }
+    }
+
     fun dismissUnparsed(unparsedId: String) {
         viewModelScope.launch {
             expenseRepository.dismissUnparsed(unparsedId)
+        }
+    }
+
+    fun restoreUnparsed(unparsedId: String) {
+        viewModelScope.launch {
+            expenseRepository.restoreUnparsed(unparsedId)
+        }
+    }
+
+    fun deleteUnparsed(unparsedId: String) {
+        viewModelScope.launch {
+            expenseRepository.deleteUnparsed(unparsedId)
         }
     }
 

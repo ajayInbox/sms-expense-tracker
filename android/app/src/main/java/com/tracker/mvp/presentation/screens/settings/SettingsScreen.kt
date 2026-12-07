@@ -1,5 +1,7 @@
 package com.tracker.mvp.presentation.screens.settings
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -14,15 +16,19 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CurrencyRupee
@@ -33,9 +39,14 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MarkEmailRead
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,6 +61,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,16 +80,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tracker.mvp.BuildConfig
 import com.tracker.mvp.presentation.theme.AppColors
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
+private enum class CsvExportMode {
+    MONTH,
+    RANGE
+}
+
+private val EXPORT_MONTH_FMT = DateTimeFormatter.ofPattern("MMMM yyyy")
+private val EXPORT_DATE_FMT = DateTimeFormatter.ofPattern("dd MMM yyyy")
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onOpenCategories: () -> Unit,
+    onOpenMerchantRules: () -> Unit = {},
     onLoggedOut: () -> Unit,
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
@@ -88,15 +115,38 @@ fun SettingsScreen(
 
     var selectedDays by remember { mutableIntStateOf(30) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
+    var logoutAllDevices by remember { mutableStateOf(false) }
     var showRulesDialog by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
+
+    var exportMode by remember { mutableStateOf(CsvExportMode.MONTH) }
+    var exportMonth by remember { mutableStateOf(YearMonth.now()) }
+    var exportRangeStart by remember { mutableStateOf(YearMonth.now().atDay(1)) }
+    var exportRangeEnd by remember { mutableStateOf(LocalDate.now()) }
+    var pickingStartDate by remember { mutableStateOf<Boolean?>(null) }
+
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.scanInbox(selectedDays)
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("SMS permission is required to scan inbox")
+            }
+        }
+    }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val csv = viewModel.buildCurrentMonthCsv()
+                val csv = when (exportMode) {
+                    CsvExportMode.MONTH -> viewModel.buildCsvForMonth(exportMonth)
+                    CsvExportMode.RANGE -> viewModel.buildCsvForRange(exportRangeStart, exportRangeEnd)
+                }
                 context.contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(csv.toByteArray())
                 }
@@ -331,6 +381,27 @@ fun SettingsScreen(
                             )
                             SettingsDivider()
 
+                            // 2. Detect Credit & Refund SMS
+                            SettingsRow(
+                                icon = Icons.Rounded.SwapHoriz,
+                                title = "Detect Credit & Refund SMS",
+                                subtitle = "Capture refunds, cashbacks, and income credits",
+                                onClick = {
+                                    viewModel.setTrackCreditSmsEnabled(!uiState.syncPrefs.trackCreditSmsEnabled)
+                                },
+                                trailing = {
+                                    Switch(
+                                        checked = uiState.syncPrefs.trackCreditSmsEnabled,
+                                        onCheckedChange = viewModel::setTrackCreditSmsEnabled,
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = MaterialTheme.colorScheme.primary
+                                        )
+                                    )
+                                }
+                            )
+                            SettingsDivider()
+
                             // 3. Bank Sender Rules
                             SettingsRow(
                                 icon = Icons.Rounded.AccountBalance,
@@ -369,6 +440,23 @@ fun SettingsScreen(
                                 title = "Manage Categories",
                                 subtitle = "${uiState.categories.size} active categories",
                                 onClick = onOpenCategories,
+                                trailing = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            )
+                            SettingsDivider()
+
+                            // 5. Merchant Category Rules
+                            val customRuleCount = uiState.merchantRules.count { it.isUserOverride }
+                            SettingsRow(
+                                icon = Icons.Rounded.AutoAwesome,
+                                title = "Merchant Category Rules",
+                                subtitle = "$customRuleCount custom · ${uiState.merchantRules.size} total rules",
+                                onClick = onOpenMerchantRules,
                                 trailing = {
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
@@ -482,8 +570,8 @@ fun SettingsScreen(
                             SettingsRow(
                                 icon = Icons.Rounded.Download,
                                 title = "Export Confirmed Ledger",
-                                subtitle = "Download CSV backup",
-                                onClick = { exportCsvLauncher.launch("expenses_${YearMonth.now()}.csv") },
+                                subtitle = "Pick a month or custom date range",
+                                onClick = { showExportDialog = true },
                                 trailing = {
                                     Icon(
                                         imageVector = Icons.Rounded.ChevronRight,
@@ -602,6 +690,23 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    Button(
+                        onClick = {
+                            val hasSmsPermission = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.READ_SMS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (hasSmsPermission) {
+                                viewModel.scanInbox(selectedDays)
+                            } else {
+                                smsPermissionLauncher.launch(Manifest.permission.READ_SMS)
+                            }
+                        },
+                        enabled = !uiState.isScanningInbox,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (uiState.isScanningInbox) "Scanning..." else "Scan Inbox (${selectedDays}d)")
+                    }
                     OutlinedButton(
                         onClick = { viewModel.checkForRuleUpdates() },
                         enabled = !uiState.isUpdatingRules,
@@ -658,6 +763,117 @@ fun SettingsScreen(
         )
     }
 
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Export Confirmed Ledger") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = exportMode == CsvExportMode.MONTH,
+                            onClick = { exportMode = CsvExportMode.MONTH },
+                            label = { Text("By Month") }
+                        )
+                        FilterChip(
+                            selected = exportMode == CsvExportMode.RANGE,
+                            onClick = { exportMode = CsvExportMode.RANGE },
+                            label = { Text("Date Range") }
+                        )
+                    }
+
+                    if (exportMode == CsvExportMode.MONTH) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            uiState.availableExportMonths.forEach { month ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { exportMonth = month }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(
+                                        selected = exportMonth == month,
+                                        onClick = { exportMonth = month }
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(EXPORT_MONTH_FMT.format(month), style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { pickingStartDate = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("From: ${EXPORT_DATE_FMT.format(exportRangeStart)}")
+                            }
+                            OutlinedButton(
+                                onClick = { pickingStartDate = false },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("To: ${EXPORT_DATE_FMT.format(exportRangeEnd)}")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showExportDialog = false
+                    val filename = when (exportMode) {
+                        CsvExportMode.MONTH -> "expenses_${exportMonth}.csv"
+                        CsvExportMode.RANGE -> "expenses_${exportRangeStart}_to_${exportRangeEnd}.csv"
+                    }
+                    exportCsvLauncher.launch(filename)
+                }) {
+                    Text("Export CSV")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExportDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pickingStartDate?.let { isStart ->
+        val zone = ZoneId.systemDefault()
+        val initialDate = if (isStart) exportRangeStart else exportRangeEnd
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialDate.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { pickingStartDate = null },
+            confirmButton = {
+                TextButton(onClick = {
+                    val millis = pickerState.selectedDateMillis
+                    if (millis != null) {
+                        val picked = Instant.ofEpochMilli(millis).atZone(ZoneId.of("UTC")).toLocalDate()
+                        if (isStart) {
+                            exportRangeStart = picked
+                            if (exportRangeEnd.isBefore(picked)) exportRangeEnd = picked
+                        } else {
+                            exportRangeEnd = picked
+                            if (picked.isBefore(exportRangeStart)) exportRangeStart = picked
+                        }
+                    }
+                    pickingStartDate = null
+                }) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pickingStartDate = null }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
+
     if (showLogoutConfirm) {
         val warningText = if (uiState.pendingOutboxCount > 0) {
             "You have ${uiState.pendingOutboxCount} unsynced local change(s) that will be lost if you sign out before syncing."
@@ -667,11 +883,32 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showLogoutConfirm = false },
             title = { Text("Sign Out") },
-            text = { Text(warningText) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(warningText)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { logoutAllDevices = !logoutAllDevices }
+                    ) {
+                        Checkbox(
+                            checked = logoutAllDevices,
+                            onCheckedChange = { logoutAllDevices = it }
+                        )
+                        Text(
+                            text = "Sign out from all devices",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
             confirmButton = {
                 Button(onClick = {
+                    val all = logoutAllDevices
+                    logoutAllDevices = false
                     showLogoutConfirm = false
-                    viewModel.logout(onLoggedOut)
+                    viewModel.logout(allDevices = all, onLoggedOut = onLoggedOut)
                 }) { Text("Sign Out") }
             },
             dismissButton = {

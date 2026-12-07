@@ -8,6 +8,8 @@ import com.finance.mvp.auth.AuthDtos.RefreshResponse;
 import com.finance.mvp.auth.AuthDtos.RegisterRequest;
 import com.finance.mvp.auth.AuthDtos.UserDto;
 import com.finance.mvp.common.ApiException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -18,6 +20,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.Locale;
@@ -26,23 +29,27 @@ import java.util.UUID;
 @Service
 public class AuthService {
 
+    private static final Logger log = LoggerFactory.getLogger(AuthService.class);
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final UserRepository userRepository;
     private final RefreshTokenRepository refreshTokenRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
+    private final JwtProperties jwtProperties;
 
     public AuthService(
         UserRepository userRepository,
         RefreshTokenRepository refreshTokenRepository,
         PasswordEncoder passwordEncoder,
-        JwtService jwtService
+        JwtService jwtService,
+        JwtProperties jwtProperties
     ) {
         this.userRepository = userRepository;
         this.refreshTokenRepository = refreshTokenRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
+        this.jwtProperties = jwtProperties;
     }
 
     @Transactional
@@ -110,6 +117,21 @@ public class AuthService {
                 refreshTokenRepository.save(token);
             }
         });
+    }
+
+    @Transactional
+    public int logoutAll(AuthenticatedUser currentUser) {
+        return refreshTokenRepository.revokeAllByUserId(currentUser.userId());
+    }
+
+    @Transactional
+    public int purgeStaleRefreshTokens() {
+        Instant cutoff = Instant.now().minus(jwtProperties.refreshTokenCleanupRetentionDays(), ChronoUnit.DAYS);
+        int deleted = refreshTokenRepository.deleteExpiredOrRevokedBefore(cutoff);
+        if (deleted > 0) {
+            log.info("Purged {} stale refresh token(s) older than {}", deleted, cutoff);
+        }
+        return deleted;
     }
 
     @Transactional(readOnly = true)

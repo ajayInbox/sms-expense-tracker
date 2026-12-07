@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
+import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
 import com.tracker.mvp.data.local.prefs.StoredSession
 import com.tracker.mvp.data.local.prefs.SyncPreferences
 import com.tracker.mvp.data.local.prefs.SyncPrefsSnapshot
@@ -24,7 +25,10 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import javax.inject.Inject
 
 data class SettingsUiState(
@@ -37,9 +41,14 @@ data class SettingsUiState(
     val syncPrefs: SyncPrefsSnapshot = SyncPrefsSnapshot(),
     val activeRulesCount: Int = 0,
     val categories: List<LocalCategoryEntity> = emptyList(),
+    val categoryTransactionCounts: Map<String, Int> = emptyMap(),
+    val merchantRules: List<LocalMerchantRuleEntity> = emptyList(),
+    val availableExportMonths: List<YearMonth> = (0..11).map { YearMonth.now().minusMonths(it.toLong()) },
     val isSyncingExpenses: Boolean = false,
     val isScanningInbox: Boolean = false,
     val isUpdatingRules: Boolean = false,
+    val isDeletingCategory: Boolean = false,
+    val isSavingMerchantRule: Boolean = false,
     val statusMessage: String? = null
 )
 
@@ -57,6 +66,8 @@ class SettingsViewModel @Inject constructor(
     private val isSyncingExpenses = MutableStateFlow(false)
     private val isScanningInbox = MutableStateFlow(false)
     private val isUpdatingRules = MutableStateFlow(false)
+    private val isDeletingCategory = MutableStateFlow(false)
+    private val isSavingMerchantRule = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<SettingsUiState> = combine(
@@ -67,9 +78,14 @@ class SettingsViewModel @Inject constructor(
         syncPreferences.preferencesFlow,
         ruleRepository.observeActiveRules(),
         categoryRepository.observeCategories(),
+        expenseRepository.observeActiveCountsByCategory(),
+        categoryRepository.observeMerchantRules(),
+        expenseRepository.observeEarliestConfirmedEpochMs(),
         isSyncingExpenses,
         isScanningInbox,
         isUpdatingRules,
+        isDeletingCategory,
+        isSavingMerchantRule,
         statusMessage
     ) { values ->
         val session = values[0] as? StoredSession
@@ -82,6 +98,12 @@ class SettingsViewModel @Inject constructor(
         val rules = values[5] as List<*>
         @Suppress("UNCHECKED_CAST")
         val cats = values[6] as List<LocalCategoryEntity>
+        @Suppress("UNCHECKED_CAST")
+        val categoryCounts = values[7] as Map<String, Int>
+        @Suppress("UNCHECKED_CAST")
+        val merchantRules = values[8] as List<LocalMerchantRuleEntity>
+        val earliestConfirmedMs = values[9] as Long?
+
         SettingsUiState(
             userName = session?.userName.orEmpty(),
             userEmail = session?.userEmail.orEmpty(),
@@ -92,12 +114,37 @@ class SettingsViewModel @Inject constructor(
             syncPrefs = prefs,
             activeRulesCount = rules.size,
             categories = cats,
-            isSyncingExpenses = values[7] as Boolean,
-            isScanningInbox = values[8] as Boolean,
-            isUpdatingRules = values[9] as Boolean,
-            statusMessage = values[10] as String?
+            categoryTransactionCounts = categoryCounts,
+            merchantRules = merchantRules,
+            availableExportMonths = buildExportMonths(earliestConfirmedMs),
+            isSyncingExpenses = values[10] as Boolean,
+            isScanningInbox = values[11] as Boolean,
+            isUpdatingRules = values[12] as Boolean,
+            isDeletingCategory = values[13] as Boolean,
+            isSavingMerchantRule = values[14] as Boolean,
+            statusMessage = values[15] as String?
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
+
+    private fun buildExportMonths(earliestConfirmedMs: Long?): List<YearMonth> {
+        val currentMonth = YearMonth.now()
+        val defaultStart = currentMonth.minusMonths(11)
+        val earliestDataMonth = earliestConfirmedMs?.let {
+            YearMonth.from(Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()))
+        }
+        val minMonth = if (earliestDataMonth != null && earliestDataMonth.isBefore(defaultStart)) {
+            earliestDataMonth
+        } else {
+            defaultStart
+        }
+        val months = mutableListOf<YearMonth>()
+        var cursor = currentMonth
+        while (!cursor.isBefore(minMonth)) {
+            months.add(cursor)
+            cursor = cursor.minusMonths(1)
+        }
+        return months
+    }
 
     fun clearStatusMessage() {
         statusMessage.value = null
@@ -106,6 +153,12 @@ class SettingsViewModel @Inject constructor(
     fun setAutoDetectSmsEnabled(enabled: Boolean) {
         viewModelScope.launch {
             syncPreferences.setAutoDetectSmsEnabled(enabled)
+        }
+    }
+
+    fun setTrackCreditSmsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            syncPreferences.setTrackCreditSmsEnabled(enabled)
         }
     }
 
@@ -192,6 +245,11 @@ class SettingsViewModel @Inject constructor(
 
     suspend fun buildCurrentMonthCsv(): String = exportCsvUseCase(YearMonth.now())
 
+    suspend fun buildCsvForMonth(month: YearMonth): String = exportCsvUseCase(month)
+
+    suspend fun buildCsvForRange(startDate: LocalDate, endDateInclusive: LocalDate): String =
+        exportCsvUseCase(startDate, endDateInclusive)
+
     fun createCategory(name: String, iconKey: String, colorHex: String) {
         viewModelScope.launch {
             categoryRepository.createCategory(name, iconKey, colorHex)
@@ -200,15 +258,49 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun deleteCategory(categoryId: String) {
+        if (isDeletingCategory.value) return
+        isDeletingCategory.value = true
         viewModelScope.launch {
-            categoryRepository.deleteCustomCategory(categoryId)
-                .onFailure { statusMessage.value = it.message ?: "Could not delete category" }
+            try {
+                categoryRepository.deleteCustomCategory(categoryId)
+                    .onFailure { statusMessage.value = it.message ?: "Could not delete category" }
+            } finally {
+                isDeletingCategory.value = false
+            }
         }
     }
 
-    fun logout(onLoggedOut: () -> Unit) {
+    fun saveMerchantRule(keyword: String, categoryId: String) {
+        if (isSavingMerchantRule.value) return
+        isSavingMerchantRule.value = true
         viewModelScope.launch {
-            authRepository.logout()
+            try {
+                categoryRepository.saveUserMerchantRule(keyword, categoryId)
+                    .onSuccess { statusMessage.value = "Saved rule for ${it.keyword}" }
+                    .onFailure { statusMessage.value = it.message ?: "Could not save merchant rule" }
+            } finally {
+                isSavingMerchantRule.value = false
+            }
+        }
+    }
+
+    fun deleteMerchantRule(rule: LocalMerchantRuleEntity) {
+        if (isSavingMerchantRule.value) return
+        isSavingMerchantRule.value = true
+        viewModelScope.launch {
+            try {
+                categoryRepository.deleteUserMerchantRule(rule)
+                    .onSuccess { statusMessage.value = "Deleted rule for ${rule.keyword}" }
+                    .onFailure { statusMessage.value = it.message ?: "Could not delete merchant rule" }
+            } finally {
+                isSavingMerchantRule.value = false
+            }
+        }
+    }
+
+    fun logout(allDevices: Boolean = false, onLoggedOut: () -> Unit) {
+        viewModelScope.launch {
+            authRepository.logout(allDevices = allDevices)
             onLoggedOut()
         }
     }

@@ -85,7 +85,8 @@ data class ExpenseBatchItemDto(
     val parserRuleKey: String?,
     val parseConfidence: String = "HIGH",
     val notes: String? = null,
-    val rememberMerchantCategory: Boolean? = null
+    val rememberMerchantCategory: Boolean? = null,
+    val deleted: Boolean? = null
 )
 
 @Serializable
@@ -119,7 +120,8 @@ data class PatchExpenseRequestDto(
     val categoryId: String? = null,
     val occurredAt: String? = null,
     val notes: String? = null,
-    val rememberMerchantCategory: Boolean? = null
+    val rememberMerchantCategory: Boolean? = null,
+    val deleted: Boolean? = null
 )
 
 @Serializable
@@ -167,6 +169,12 @@ data class CreateCategoryRequestDto(
     val name: String,
     val iconKey: String,
     val colorHex: String
+)
+
+@Serializable
+data class UpsertMerchantRuleRequestDto(
+    val keyword: String,
+    val categoryId: String
 )
 
 @Serializable

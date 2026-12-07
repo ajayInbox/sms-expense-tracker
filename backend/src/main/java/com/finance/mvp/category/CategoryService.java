@@ -4,6 +4,7 @@ import com.finance.mvp.auth.AuthenticatedUser;
 import com.finance.mvp.category.CategoryDtos.CategoryDto;
 import com.finance.mvp.category.CategoryDtos.CreateCategoryRequest;
 import com.finance.mvp.category.CategoryDtos.MerchantRuleDto;
+import com.finance.mvp.category.CategoryDtos.UpsertMerchantRuleRequest;
 import com.finance.mvp.common.ApiException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -93,5 +94,44 @@ public class CategoryService {
             merged.putIfAbsent(key, MerchantRuleDto.from(entity));
         }
         return List.copyOf(merged.values());
+    }
+
+    @Transactional
+    public MerchantRuleDto upsertUserMerchantRule(AuthenticatedUser user, UpsertMerchantRuleRequest request) {
+        String normalizedKeyword = request.keyword().trim().toLowerCase(Locale.ROOT);
+        if (normalizedKeyword.isEmpty() || "unknown merchant".equals(normalizedKeyword)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_KEYWORD", "keyword must be a valid merchant name");
+        }
+        String categoryId = request.categoryId().trim();
+        if (!categoryRepository.isAccessibleToUser(categoryId, user.userId())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CATEGORY", "Category not found: " + categoryId);
+        }
+
+        MerchantCategoryRuleEntity entity = merchantRuleRepository
+            .findByUserIdAndKeywordIgnoreCase(user.userId(), normalizedKeyword)
+            .orElseGet(() -> {
+                MerchantCategoryRuleEntity created = new MerchantCategoryRuleEntity();
+                created.setId(UUID.randomUUID());
+                created.setUserId(user.userId());
+                created.setKeyword(normalizedKeyword);
+                return created;
+            });
+        entity.setCategoryId(categoryId);
+        entity.setPriority(10);
+        return MerchantRuleDto.from(merchantRuleRepository.save(entity));
+    }
+
+    @Transactional
+    public void deleteUserMerchantRule(AuthenticatedUser user, UUID ruleId) {
+        MerchantCategoryRuleEntity rule = merchantRuleRepository.findById(ruleId)
+            .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "MERCHANT_RULE_NOT_FOUND", "Merchant rule not found"));
+
+        if (rule.getUserId() == null) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "SYSTEM_RULE_IMMUTABLE", "Default merchant rules cannot be deleted");
+        }
+        if (!rule.getUserId().equals(user.userId())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "MERCHANT_RULE_FORBIDDEN", "Cannot delete another user's merchant rule");
+        }
+        merchantRuleRepository.delete(rule);
     }
 }

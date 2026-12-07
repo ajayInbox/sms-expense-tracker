@@ -186,8 +186,34 @@ class GoldenSmsCorpusTest {
             NegativeCase("AD-SBIINB", "Cashback up to Rs.500 on SBI Card! Offer valid till 30-Nov-26.", "PROMO_OR_REMINDER"),
             NegativeCase("VM-AIRTEL", "Your Airtel bill of Rs.599.00 is due on 10-Dec-26. Click here to pay.", "PROMO_OR_REMINDER"),
             NegativeCase("AD-ICICIB", "Available balance is INR 45,230.50 in your ICICI Bank A/c XX4821.", "BALANCE_ENQUIRY"),
-            NegativeCase("AX-SBIINB", "Avail bal is Rs.12,340.00 in SBI A/c XX5678.", "BALANCE_ENQUIRY"),
-            NegativeCase("AD-HDFCBK", "INR 25,000.00 credited to HDFC Bank A/c XX4821 on 26-11-26 by Salary.", "NOT_A_DEBIT_ALERT")
+            NegativeCase("AX-SBIINB", "Avail bal is Rs.12,340.00 in SBI A/c XX5678.", "BALANCE_ENQUIRY")
         )
+    }
+
+    @Test
+    fun `parses credit salary refund and cashback SMS when includeCredits is enabled and ignores when disabled`() {
+        val salarySms = RawSms(
+            "AD-HDFCBK",
+            "INR 25,000.00 credited to HDFC Bank A/c XX4821 on 26-11-26 by Salary.",
+            1_732_630_000_000L
+        )
+        val parsedSalary = engine.parse(salarySms, rules, includeCredits = true) as ParseResult.Parsed
+        assertThat(parsedSalary.direction).isEqualTo(Direction.CREDIT)
+        assertThat(parsedSalary.amountPaise).isEqualTo(2_500_000L)
+        assertThat(parsedSalary.accountLast4).isEqualTo("4821")
+        assertThat(parsedSalary.merchant.lowercase()).contains("salary")
+
+        val ignoredWhenDisabled = engine.parse(salarySms, rules, includeCredits = false) as ParseResult.Ignored
+        assertThat(ignoredWhenDisabled.reason).isEqualTo("NOT_A_DEBIT_ALERT")
+
+        val refundSms = RawSms(
+            "AD-HDFCBK",
+            "Refund of Rs.499.00 credited to HDFC Card XX7711 from Amazon India.",
+            1_732_630_000_000L
+        )
+        val parsedRefund = engine.parse(refundSms, rules, includeCredits = true) as ParseResult.Parsed
+        assertThat(parsedRefund.direction).isEqualTo(Direction.CREDIT)
+        assertThat(parsedRefund.amountPaise).isEqualTo(49_900L)
+        assertThat(parsedRefund.merchant.lowercase()).contains("amazon")
     }
 }

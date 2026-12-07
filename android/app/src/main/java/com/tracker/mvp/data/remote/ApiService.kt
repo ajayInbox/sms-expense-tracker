@@ -17,6 +17,7 @@ import com.tracker.mvp.data.remote.dto.RegisterRequestDto
 import com.tracker.mvp.data.remote.dto.RulesSyncResponseDto
 import com.tracker.mvp.data.remote.dto.SubmitUnparsedReportRequestDto
 import com.tracker.mvp.data.remote.dto.SubmitUnparsedReportResponseDto
+import com.tracker.mvp.data.remote.dto.UpsertMerchantRuleRequestDto
 import com.tracker.mvp.data.remote.dto.VerifyFailedRequestDto
 import com.tracker.mvp.data.remote.dto.VerifyFailedResponseDto
 import retrofit2.Call
@@ -43,6 +44,9 @@ interface ApiService {
 
     @POST("api/v1/auth/logout")
     suspend fun logout(@Body request: LogoutRequestDto): Response<Unit>
+
+    @POST("api/v1/auth/logout-all")
+    suspend fun logoutAll(): Response<Unit>
 
     @GET("api/v1/rules")
     suspend fun getRules(@Query("sinceVersion") sinceVersion: Long): RulesSyncResponseDto
@@ -79,6 +83,12 @@ interface ApiService {
 
     @GET("api/v1/merchant-rules")
     suspend fun listMerchantRules(): List<MerchantRuleDto>
+
+    @POST("api/v1/merchant-rules")
+    suspend fun upsertMerchantRule(@Body request: UpsertMerchantRuleRequestDto): MerchantRuleDto
+
+    @DELETE("api/v1/merchant-rules/{id}")
+    suspend fun deleteMerchantRule(@Path("id") id: String): Response<Unit>
 
     @POST("api/v1/unparsed-reports")
     suspend fun submitUnparsedReport(

@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.presentation.components.CategoryIconMapper
 import com.tracker.mvp.presentation.theme.AppColors
 
@@ -66,6 +68,7 @@ fun CategoriesScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var showAddDialog by remember { mutableStateOf(false) }
+    var categoryPendingDelete by remember { mutableStateOf<LocalCategoryEntity?>(null) }
 
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage ?: return@LaunchedEffect
@@ -207,7 +210,10 @@ fun CategoriesScreen(
                                     }
                                 }
                                 if (!cat.isSystem) {
-                                    IconButton(onClick = { viewModel.deleteCategory(cat.id) }) {
+                                    IconButton(
+                                        onClick = { categoryPendingDelete = cat },
+                                        enabled = !uiState.isDeletingCategory
+                                    ) {
                                         Icon(
                                             imageVector = Icons.Rounded.DeleteOutline,
                                             contentDescription = "Delete category",
@@ -367,6 +373,50 @@ fun CategoriesScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    categoryPendingDelete?.let { pendingCat ->
+        val txCount = uiState.categoryTransactionCounts[pendingCat.id] ?: 0
+        val countCopy = when (txCount) {
+            0 -> "No active transactions currently use this category."
+            1 -> "1 active transaction is currently using this category."
+            else -> "$txCount active transactions are currently using this category."
+        }
+        AlertDialog(
+            onDismissRequest = { if (!uiState.isDeletingCategory) categoryPendingDelete = null },
+            title = { Text("Delete \"${pendingCat.name}\"?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(countCopy, style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "Upon deleting this category, all transactions/expenses using it will be moved to the Other category, and any learned merchant auto-categorization rules for this category will be removed.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        categoryPendingDelete = null
+                        viewModel.deleteCategory(pendingCat.id)
+                    },
+                    enabled = !uiState.isDeletingCategory,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { categoryPendingDelete = null },
+                    enabled = !uiState.isDeletingCategory
+                ) { Text("Cancel") }
             }
         )
     }

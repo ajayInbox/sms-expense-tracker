@@ -22,14 +22,18 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -37,16 +41,24 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -57,9 +69,13 @@ import com.tracker.mvp.presentation.components.CurrencyFormatter
 import com.tracker.mvp.presentation.components.ExpenseEditorBottomSheet
 import com.tracker.mvp.presentation.components.ExpenseEditorInitialState
 import com.tracker.mvp.presentation.components.ExpenseRow
+import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.Month
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.time.format.TextStyle
+import java.util.Locale
 
 private val FULL_MONTH_FMT = DateTimeFormatter.ofPattern("MMMM yyyy")
 private val GROUP_DATE_FMT = DateTimeFormatter.ofPattern("dd MMMM")
@@ -71,18 +87,17 @@ fun AllTransactionsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val categoryMap = remember(uiState.categories) { uiState.categories.associateBy { it.id } }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     var editorState by remember { mutableStateOf<ExpenseEditorInitialState?>(null) }
     var showMonthMenu by remember { mutableStateOf(false) }
+    var showOlderMonthDialog by remember { mutableStateOf(false) }
     var showCategoryMenu by remember { mutableStateOf(false) }
-
-    val recentMonths = remember {
-        val now = YearMonth.now()
-        (0..11).map { now.minusMonths(it.toLong()) }
-    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { editorState = ExpenseEditorInitialState() },
@@ -121,19 +136,28 @@ fun AllTransactionsScreen(
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onBackground
                         )
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "TOTAL ${CurrencyFormatter.formatPaise(uiState.totalSpentPaise)}",
-                                style = MaterialTheme.typography.labelLarge.copy(
-                                    fontFeatureSettings = "tnum",
-                                    fontSize = 12.sp
-                                ),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                            )
+                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "TOTAL ${CurrencyFormatter.formatPaise(uiState.totalSpentPaise)}",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFeatureSettings = "tnum",
+                                        fontSize = 12.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                            if (uiState.totalCreditsPaise > 0L) {
+                                Text(
+                                    text = "+ ${CurrencyFormatter.formatPaise(uiState.totalCreditsPaise)} credits",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = Color(0xFF15803D)
+                                )
+                            }
                         }
                     }
                 }
@@ -239,7 +263,7 @@ fun AllTransactionsScreen(
                                 expanded = showMonthMenu,
                                 onDismissRequest = { showMonthMenu = false }
                             ) {
-                                recentMonths.forEach { month ->
+                                uiState.availableMonths.forEach { month ->
                                     DropdownMenuItem(
                                         text = { Text(FULL_MONTH_FMT.format(month)) },
                                         onClick = {
@@ -248,6 +272,14 @@ fun AllTransactionsScreen(
                                         }
                                     )
                                 }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = { Text("Browse Any Month / Year...") },
+                                    onClick = {
+                                        showMonthMenu = false
+                                        showOlderMonthDialog = true
+                                    }
+                                )
                             }
                         }
 
@@ -379,12 +411,19 @@ fun AllTransactionsScreen(
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                val dayAmountText = when {
+                                    group.totalPaise > 0L && group.creditsPaise > 0L ->
+                                        "${CurrencyFormatter.formatPaise(group.totalPaise)} · +${CurrencyFormatter.formatPaise(group.creditsPaise)}"
+                                    group.creditsPaise > 0L ->
+                                        "+ ${CurrencyFormatter.formatPaise(group.creditsPaise)}"
+                                    else -> CurrencyFormatter.formatPaise(group.totalPaise)
+                                }
                                 Text(
-                                    text = CurrencyFormatter.formatPaise(group.totalPaise),
+                                    text = dayAmountText,
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontFeatureSettings = "tnum"
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = if (group.totalPaise == 0L && group.creditsPaise > 0L) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
@@ -408,6 +447,7 @@ fun AllTransactionsScreen(
                                                     categoryId = expense.categoryId,
                                                     occurredAtEpochMs = expense.occurredAtEpochMs,
                                                     paymentInstrument = expense.paymentInstrument.orEmpty(),
+                                                    direction = expense.direction,
                                                     notes = expense.notes.orEmpty(),
                                                     rawSmsSender = expense.rawSmsSender,
                                                     rawSmsBody = expense.rawSmsBody,
@@ -438,7 +478,7 @@ fun AllTransactionsScreen(
             initial = current,
             categories = uiState.categories,
             onDismiss = { editorState = null },
-            onSave = { amount, merchant, catId, occurredMs, instrument, notes, rememberRule ->
+            onSave = { amount, merchant, catId, occurredMs, instrument, notes, rememberRule, direction ->
                 viewModel.saveExpense(
                     existingId = current.expenseId,
                     amountPaise = amount,
@@ -447,15 +487,86 @@ fun AllTransactionsScreen(
                     occurredAtEpochMs = occurredMs,
                     paymentInstrument = instrument,
                     notes = notes,
-                    rememberMerchantCategory = rememberRule
+                    rememberMerchantCategory = rememberRule,
+                    direction = direction
                 )
                 editorState = null
             },
             onDelete = current.expenseId?.let { id ->
                 {
+                    val label = current.merchant.ifBlank { "transaction" }
                     viewModel.deleteExpense(id)
                     editorState = null
+                    scope.launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = "Deleted $label",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            viewModel.restoreExpense(id)
+                        }
+                    }
                 }
+            }
+        )
+    }
+
+    if (showOlderMonthDialog) {
+        val currentYm = YearMonth.now()
+        var pickerYear by remember(uiState.selectedMonth) { mutableIntStateOf(uiState.selectedMonth.year) }
+        AlertDialog(
+            onDismissRequest = { showOlderMonthDialog = false },
+            title = { Text("Select Month") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { pickerYear-- }) {
+                            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous year")
+                        }
+                        Text(
+                            text = pickerYear.toString(),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        IconButton(
+                            onClick = { if (pickerYear < currentYm.year) pickerYear++ },
+                            enabled = pickerYear < currentYm.year
+                        ) {
+                            Icon(Icons.Rounded.ChevronRight, contentDescription = "Next year")
+                        }
+                    }
+                    Month.entries.chunked(3).forEach { rowMonths ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowMonths.forEach { monthEnum ->
+                                val ym = YearMonth.of(pickerYear, monthEnum)
+                                val enabled = !ym.isAfter(currentYm)
+                                FilterChip(
+                                    selected = ym == uiState.selectedMonth,
+                                    enabled = enabled,
+                                    onClick = {
+                                        viewModel.selectMonth(ym)
+                                        showOlderMonthDialog = false
+                                    },
+                                    label = {
+                                        Text(monthEnum.getDisplayName(TextStyle.SHORT, Locale.getDefault()))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showOlderMonthDialog = false }) { Text("Close") }
             }
         )
     }

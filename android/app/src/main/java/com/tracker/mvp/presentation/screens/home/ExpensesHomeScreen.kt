@@ -34,6 +34,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -41,6 +45,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +68,7 @@ import com.tracker.mvp.presentation.components.ExpenseEditorBottomSheet
 import com.tracker.mvp.presentation.components.ExpenseEditorInitialState
 import com.tracker.mvp.presentation.components.ExpenseRow
 import com.tracker.mvp.presentation.theme.AppColors
+import kotlinx.coroutines.launch
 import java.time.YearMonth
 import java.time.format.TextStyle
 import java.util.Locale
@@ -82,6 +88,8 @@ fun ExpensesHomeScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val categoryMap = remember(uiState.categories) { uiState.categories.associateBy { it.id } }
     var editorState by remember { mutableStateOf<ExpenseEditorInitialState?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     val currentMonth = YearMonth.now()
     val currentMonthName = currentMonth.month.getDisplayName(TextStyle.FULL, Locale.getDefault())
@@ -89,6 +97,7 @@ fun ExpensesHomeScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = { editorState = ExpenseEditorInitialState() },
@@ -177,6 +186,15 @@ fun ExpensesHomeScreen(
                                         ),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
+                                    if (uiState.unfilteredMonthCreditsPaise > 0L) {
+                                        Text(
+                                            text = "+ ${CurrencyFormatter.formatPaise(uiState.unfilteredMonthCreditsPaise)} credits / refunds",
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = Color(0xFF15803D)
+                                        )
+                                    }
                                 }
 
                                 val hasSyncError = uiState.syncErrorCount > 0 && !uiState.isRefreshing
@@ -325,12 +343,16 @@ fun ExpensesHomeScreen(
                                                 tint = Color.White,
                                                 modifier = Modifier.size(14.dp)
                                             )
+                                            val bannerLabel = when {
+                                                uiState.draftCount > 0 && uiState.unparsedCount > 0 ->
+                                                    "${uiState.draftCount} SMS ${if (uiState.draftCount == 1) "Draft" else "Drafts"} · ${uiState.unparsedCount} Unrecognized"
+                                                uiState.draftCount > 0 ->
+                                                    "${uiState.draftCount} SMS ${if (uiState.draftCount == 1) "Draft" else "Drafts"}"
+                                                else ->
+                                                    "${uiState.unparsedCount} Unrecognized SMS"
+                                            }
                                             Text(
-                                                text = if (uiState.draftCount > 0) {
-                                                    "${uiState.draftCount} SMS Drafts"
-                                                } else {
-                                                    "$pendingTotal SMS to Review"
-                                                },
+                                                text = bannerLabel,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = Color.White,
                                                 fontWeight = FontWeight.SemiBold
@@ -558,6 +580,7 @@ fun ExpensesHomeScreen(
                                                 categoryId = expense.categoryId,
                                                 occurredAtEpochMs = expense.occurredAtEpochMs,
                                                 paymentInstrument = expense.paymentInstrument.orEmpty(),
+                                                direction = expense.direction,
                                                 notes = expense.notes.orEmpty(),
                                                 rawSmsSender = expense.rawSmsSender,
                                                 rawSmsBody = expense.rawSmsBody,
@@ -587,7 +610,7 @@ fun ExpensesHomeScreen(
             initial = current,
             categories = uiState.categories,
             onDismiss = { editorState = null },
-            onSave = { amount, merchant, catId, occurredMs, instrument, notes, rememberRule ->
+            onSave = { amount, merchant, catId, occurredMs, instrument, notes, rememberRule, direction ->
                 viewModel.saveExpense(
                     existingId = current.expenseId,
                     amountPaise = amount,
@@ -596,14 +619,26 @@ fun ExpensesHomeScreen(
                     occurredAtEpochMs = occurredMs,
                     paymentInstrument = instrument,
                     notes = notes,
-                    rememberMerchantCategory = rememberRule
+                    rememberMerchantCategory = rememberRule,
+                    direction = direction
                 )
                 editorState = null
             },
             onDelete = current.expenseId?.let { id ->
                 {
+                    val label = current.merchant.ifBlank { "transaction" }
                     viewModel.deleteExpense(id)
                     editorState = null
+                    scope.launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = "Deleted $label",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            viewModel.restoreExpense(id)
+                        }
+                    }
                 }
             }
         )

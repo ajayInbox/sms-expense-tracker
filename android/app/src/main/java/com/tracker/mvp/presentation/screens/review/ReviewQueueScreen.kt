@@ -26,9 +26,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -103,6 +107,7 @@ fun ReviewQueueScreen(
     var reportingTarget by remember { mutableStateOf<ReportMaskedSmsTarget?>(null) }
     var showSyncDurationSheet by remember { mutableStateOf(false) }
     var pendingSyncDaysBack by remember { mutableStateOf<Int?>(null) }
+    var draftPendingDelete by remember { mutableStateOf<LocalExpenseEntity?>(null) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -232,8 +237,8 @@ fun ReviewQueueScreen(
                 }
             }
 
-            // Optional Unparsed pill strip if unparsed SMS exist
-            if (uiState.unparsed.isNotEmpty()) {
+            // Optional Unparsed pill strip if active or dismissed unparsed SMS exist
+            if (uiState.unparsed.isNotEmpty() || uiState.dismissedUnparsed.isNotEmpty()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -245,8 +250,13 @@ fun ReviewQueueScreen(
                         shape = CircleShape,
                         color = if (selectedTab == 2) AppColors.Secondary else AppColors.SecondaryBannerBg
                     ) {
+                        val badgeLabel = when {
+                            selectedTab == 2 -> "Viewing Unrecognized SMS (Tap to return)"
+                            uiState.unparsed.isNotEmpty() -> "${uiState.unparsed.size} Unrecognized SMS need attention"
+                            else -> "Manage ${uiState.dismissedUnparsed.size} Dismissed Unrecognized SMS"
+                        }
                         Text(
-                            text = if (selectedTab == 2) "Viewing ${uiState.unparsed.size} Unrecognized SMS (Tap to return)" else "${uiState.unparsed.size} Unrecognized SMS need attention",
+                            text = badgeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (selectedTab == 2) Color.White else AppColors.OnSecondaryFixedVariant,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
@@ -293,6 +303,7 @@ fun ReviewQueueScreen(
                             categoryId = draft.categoryId,
                             occurredAtEpochMs = draft.occurredAtEpochMs,
                             paymentInstrument = draft.paymentInstrument.orEmpty(),
+                            direction = draft.direction,
                             notes = draft.notes.orEmpty(),
                             rawSmsSender = draft.rawSmsSender,
                             rawSmsBody = draft.rawSmsBody,
@@ -320,13 +331,34 @@ fun ReviewQueueScreen(
                 1 -> DismissedDraftsList(
                     items = uiState.dismissedDrafts,
                     categoryMap = categoryMap,
+                    onEdit = { draft ->
+                        editorState = ExpenseEditorInitialState(
+                            expenseId = draft.id,
+                            amountPaise = draft.amountPaise,
+                            merchant = draft.merchant,
+                            categoryId = draft.categoryId,
+                            occurredAtEpochMs = draft.occurredAtEpochMs,
+                            paymentInstrument = draft.paymentInstrument.orEmpty(),
+                            direction = draft.direction,
+                            notes = draft.notes.orEmpty(),
+                            rawSmsSender = draft.rawSmsSender,
+                            rawSmsBody = draft.rawSmsBody,
+                            isDraft = true,
+                            isLowConfidence = draft.parseConfidence == "LOW",
+                            syncError = draft.syncError
+                        )
+                    },
                     onRestore = { draft -> viewModel.undoToDraft(draft.id) },
-                    onConfirm = { draft -> viewModel.confirmDraft(draft.id) }
+                    onConfirm = { draft -> viewModel.confirmDraft(draft.id) },
+                    onDelete = { draft -> draftPendingDelete = draft }
                 )
 
                 else -> UnparsedList(
                     items = uiState.unparsed,
+                    dismissedItems = uiState.dismissedUnparsed,
                     onDismiss = viewModel::dismissUnparsed,
+                    onRestoreDismissed = viewModel::restoreUnparsed,
+                    onDeleteDismissed = viewModel::deleteUnparsed,
                     onLogManually = { item ->
                         editorState = ExpenseEditorInitialState(
                             linkedUnparsedId = item.id,
@@ -357,7 +389,7 @@ fun ReviewQueueScreen(
             initial = current,
             categories = uiState.categories,
             onDismiss = { editorState = null },
-            onSave = { amount, merchant, catId, occurredMs, instrument, notes, rememberRule ->
+            onSave = { amount, merchant, catId, occurredMs, instrument, notes, rememberRule, direction ->
                 viewModel.saveEditedExpense(
                     existingId = current.expenseId,
                     linkedUnparsedId = current.linkedUnparsedId,
@@ -367,14 +399,26 @@ fun ReviewQueueScreen(
                     occurredAtEpochMs = occurredMs,
                     paymentInstrument = instrument,
                     notes = notes,
-                    rememberMerchantCategory = rememberRule
+                    rememberMerchantCategory = rememberRule,
+                    direction = direction
                 )
                 editorState = null
             },
             onDelete = current.expenseId?.let { id ->
                 {
+                    val label = current.merchant.ifBlank { "draft" }
                     viewModel.deleteDraft(id)
                     editorState = null
+                    scope.launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = "Deleted $label",
+                            actionLabel = "Undo",
+                            duration = SnackbarDuration.Short
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            viewModel.restoreExpense(id)
+                        }
+                    }
                 }
             },
             onReportFormat = if (
@@ -418,6 +462,39 @@ fun ReviewQueueScreen(
                 } else {
                     viewModel.submitMaskedReport(target.id, maskedBody, onSuccess)
                 }
+            }
+        )
+    }
+
+    draftPendingDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { draftPendingDelete = null },
+            title = { Text("Delete Draft?") },
+            text = { Text("Delete ${target.merchant} (${CurrencyFormatter.formatPaise(target.amountPaise)})? You can undo right after.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        draftPendingDelete = null
+                        viewModel.deleteDraft(target.id)
+                        scope.launch {
+                            val res = snackbarHostState.showSnackbar(
+                                message = "Deleted ${target.merchant}",
+                                actionLabel = "Undo",
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                viewModel.restoreExpense(target.id)
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { draftPendingDelete = null }) { Text("Cancel") }
             }
         )
     }
@@ -606,19 +683,20 @@ private fun DraftCard(
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
+                    val isCredit = draft.direction == "CREDIT"
                     Text(
-                        text = CurrencyFormatter.formatPaise(draft.amountPaise),
+                        text = (if (isCredit) "+ " else "") + CurrencyFormatter.formatPaise(draft.amountPaise),
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontFeatureSettings = "tnum",
                             fontSize = 21.sp
                         ),
                         fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = if (isCredit) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = relativeTime,
+                        text = if (isCredit) "Credit · $relativeTime" else relativeTime,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isCredit) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -771,8 +849,10 @@ private fun DraftCard(
 private fun DismissedDraftsList(
     items: List<LocalExpenseEntity>,
     categoryMap: Map<String, LocalCategoryEntity>,
+    onEdit: (LocalExpenseEntity) -> Unit,
     onRestore: (LocalExpenseEntity) -> Unit,
-    onConfirm: (LocalExpenseEntity) -> Unit
+    onConfirm: (LocalExpenseEntity) -> Unit,
+    onDelete: (LocalExpenseEntity) -> Unit
 ) {
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
@@ -805,11 +885,14 @@ private fun DismissedDraftsList(
         } else {
             items(items, key = { it.id }) { item ->
                 val cat = categoryMap[item.categoryId]
+                val isCredit = item.direction == "CREDIT"
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
                     border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onEdit(item) }
                 ) {
                     Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -826,10 +909,18 @@ private fun DismissedDraftsList(
                                 )
                             }
                             Text(
-                                text = CurrencyFormatter.formatPaise(item.amountPaise),
+                                text = (if (isCredit) "+ " else "") + CurrencyFormatter.formatPaise(item.amountPaise),
                                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = if (isCredit) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurface
                             )
+                            androidx.compose.material3.IconButton(onClick = { onDelete(item) }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete dismissed draft",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(
@@ -857,10 +948,15 @@ private fun DismissedDraftsList(
 @Composable
 private fun UnparsedList(
     items: List<LocalUnparsedSmsEntity>,
+    dismissedItems: List<LocalUnparsedSmsEntity>,
     onDismiss: (String) -> Unit,
+    onRestoreDismissed: (String) -> Unit,
+    onDeleteDismissed: (String) -> Unit,
     onLogManually: (LocalUnparsedSmsEntity) -> Unit,
     onReportFormat: (LocalUnparsedSmsEntity) -> Unit
 ) {
+    var showDismissedSection by remember { mutableStateOf(items.isEmpty() && dismissedItems.isNotEmpty()) }
+
     LazyColumn(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -918,6 +1014,83 @@ private fun UnparsedList(
                         }
                         TextButton(onClick = { onDismiss(item.id) }) {
                             Text("Dismiss")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (dismissedItems.isNotEmpty()) {
+            item {
+                Surface(
+                    onClick = { showDismissedSection = !showDismissedSection },
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Dismissed Unrecognized (${dismissedItems.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Icon(
+                            imageVector = if (showDismissedSection) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (showDismissedSection) {
+                items(dismissedItems, key = { "dismissed_${it.id}" }) { item ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(item.sender, style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = formatRelativeTime(item.receivedAtEpochMs),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = item.rawBody,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onRestoreDismissed(item.id) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Restore")
+                                }
+                                TextButton(onClick = { onDeleteDismissed(item.id) }) {
+                                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
                         }
                     }
                 }

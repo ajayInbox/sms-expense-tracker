@@ -33,6 +33,7 @@ enum class SourceFilter {
 data class DayExpenseGroup(
     val date: LocalDate,
     val totalPaise: Long,
+    val creditsPaise: Long = 0L,
     val items: List<LocalExpenseEntity>
 )
 
@@ -46,11 +47,14 @@ data class CategorySpendBreakdown(
 
 data class ExpensesHomeUiState(
     val selectedMonth: YearMonth = YearMonth.now(),
+    val availableMonths: List<YearMonth> = (0..11).map { YearMonth.now().minusMonths(it.toLong()) },
     val searchQuery: String = "",
     val selectedCategoryId: String? = null,
     val sourceFilter: SourceFilter = SourceFilter.ALL,
     val totalSpentPaise: Long = 0L,
+    val totalCreditsPaise: Long = 0L,
     val unfilteredMonthTotalPaise: Long = 0L,
+    val unfilteredMonthCreditsPaise: Long = 0L,
     val previousMonthTotalPaise: Long = 0L,
     val dailySparkline: List<Float> = emptyList(),
     val confirmedCount: Int = 0,
@@ -102,6 +106,7 @@ class ExpensesHomeViewModel @Inject constructor(
         expenseRepository.observePendingUnparsedCount(),
         expenseRepository.observePendingOutboxCount(),
         expenseRepository.observeSyncErrorCount(),
+        expenseRepository.observeEarliestConfirmedEpochMs(),
         syncPreferences.preferencesFlow,
         isRefreshing
     ) { values ->
@@ -121,8 +126,9 @@ class ExpensesHomeViewModel @Inject constructor(
         val unparsedCount = values[9] as Int
         val outboxCount = values[10] as Int
         val syncErrorCount = values[11] as Int
-        val syncPrefs = values[12] as com.tracker.mvp.data.local.prefs.SyncPrefsSnapshot
-        val refreshing = values[13] as Boolean
+        val earliestConfirmedMs = values[12] as Long?
+        val syncPrefs = values[13] as com.tracker.mvp.data.local.prefs.SyncPrefsSnapshot
+        val refreshing = values[14] as Boolean
 
         val categoryNameById = categories.associate { it.id to it.name }
         val trimmedQuery = query.trim()
@@ -141,6 +147,7 @@ class ExpensesHomeViewModel @Inject constructor(
         }
 
         val zone = ZoneId.systemDefault()
+        val availableMonths = buildAvailableMonths(homeMonth, earliestConfirmedMs, month, zone)
         val grouped = filtered
             .groupBy { Instant.ofEpochMilli(it.occurredAtEpochMs).atZone(zone).toLocalDate() }
             .entries
@@ -148,15 +155,23 @@ class ExpensesHomeViewModel @Inject constructor(
             .map { (date, items) ->
                 DayExpenseGroup(
                     date = date,
-                    totalPaise = items.sumOf { it.amountPaise },
+                    totalPaise = items.filter { it.direction != "CREDIT" }.sumOf { it.amountPaise },
+                    creditsPaise = items.filter { it.direction == "CREDIT" }.sumOf { it.amountPaise },
                     items = items
                 )
             }
 
-        val sparkline = buildSparklinePoints(currentMonthExpenses, homeMonth, zone)
-        val currentMonthTotal = currentMonthExpenses.sumOf { it.amountPaise }
+        val currentMonthDebits = currentMonthExpenses.filter { it.direction != "CREDIT" }
+        val currentMonthCredits = currentMonthExpenses.filter { it.direction == "CREDIT" }
+        val prevMonthDebits = prevExpenses.filter { it.direction != "CREDIT" }
+        val filteredDebits = filtered.filter { it.direction != "CREDIT" }
+        val filteredCredits = filtered.filter { it.direction == "CREDIT" }
+
+        val sparkline = buildSparklinePoints(currentMonthDebits, homeMonth, zone)
+        val currentMonthTotal = currentMonthDebits.sumOf { it.amountPaise }
+        val currentMonthCreditsTotal = currentMonthCredits.sumOf { it.amountPaise }
         val categoryById = categories.associateBy { it.id }
-        val breakdown = currentMonthExpenses
+        val breakdown = currentMonthDebits
             .groupBy { it.categoryId }
             .entries
             .map { (catId, items) ->
@@ -173,12 +188,15 @@ class ExpensesHomeViewModel @Inject constructor(
 
         ExpensesHomeUiState(
             selectedMonth = month,
+            availableMonths = availableMonths,
             searchQuery = query,
             selectedCategoryId = catFilter,
             sourceFilter = srcFilter,
-            totalSpentPaise = filtered.sumOf { it.amountPaise },
+            totalSpentPaise = filteredDebits.sumOf { it.amountPaise },
+            totalCreditsPaise = filteredCredits.sumOf { it.amountPaise },
             unfilteredMonthTotalPaise = currentMonthTotal,
-            previousMonthTotalPaise = prevExpenses.sumOf { it.amountPaise },
+            unfilteredMonthCreditsPaise = currentMonthCreditsTotal,
+            previousMonthTotalPaise = prevMonthDebits.sumOf { it.amountPaise },
             dailySparkline = sparkline,
             confirmedCount = filtered.size,
             draftCount = draftCount,
@@ -193,6 +211,27 @@ class ExpensesHomeViewModel @Inject constructor(
             isRefreshing = refreshing
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ExpensesHomeUiState())
+
+    private fun buildAvailableMonths(
+        currentMonth: YearMonth,
+        earliestConfirmedMs: Long?,
+        selectedMonth: YearMonth,
+        zone: ZoneId
+    ): List<YearMonth> {
+        val defaultStart = currentMonth.minusMonths(11)
+        val earliestDataMonth = earliestConfirmedMs?.let {
+            YearMonth.from(Instant.ofEpochMilli(it).atZone(zone))
+        }
+        val minMonth = listOfNotNull(defaultStart, earliestDataMonth, selectedMonth).minOrNull() ?: defaultStart
+        val maxMonth = maxOf(currentMonth, selectedMonth)
+        val months = mutableListOf<YearMonth>()
+        var cursor = maxMonth
+        while (!cursor.isBefore(minMonth)) {
+            months.add(cursor)
+            cursor = cursor.minusMonths(1)
+        }
+        return months
+    }
 
     private fun buildSparklinePoints(
         expenses: List<LocalExpenseEntity>,
@@ -269,7 +308,8 @@ class ExpensesHomeViewModel @Inject constructor(
         occurredAtEpochMs: Long,
         paymentInstrument: String?,
         notes: String?,
-        rememberMerchantCategory: Boolean
+        rememberMerchantCategory: Boolean,
+        direction: String = "DEBIT"
     ) {
         viewModelScope.launch {
             expenseRepository.saveOrUpdateExpense(
@@ -281,7 +321,8 @@ class ExpensesHomeViewModel @Inject constructor(
                 paymentInstrument = paymentInstrument,
                 notes = notes,
                 status = "CONFIRMED",
-                rememberMerchantCategory = rememberMerchantCategory
+                rememberMerchantCategory = rememberMerchantCategory,
+                direction = direction
             )
             // Ensure the newly saved/edited transaction is visible on All Transactions
             val targetMonth = YearMonth.from(
@@ -305,6 +346,13 @@ class ExpensesHomeViewModel @Inject constructor(
     fun deleteExpense(expenseId: String) {
         viewModelScope.launch {
             expenseRepository.softDeleteExpense(expenseId)
+            workScheduler.enqueueExpenseSync()
+        }
+    }
+
+    fun restoreExpense(expenseId: String) {
+        viewModelScope.launch {
+            expenseRepository.restoreDeletedExpense(expenseId)
             workScheduler.enqueueExpenseSync()
         }
     }

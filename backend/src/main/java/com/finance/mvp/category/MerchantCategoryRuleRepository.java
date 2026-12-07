@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface MerchantCategoryRuleRepository extends JpaRepository<MerchantCategoryRuleEntity, UUID> {
@@ -15,4 +16,6 @@ public interface MerchantCategoryRuleRepository extends JpaRepository<MerchantCa
         ORDER BY r.priority ASC, r.keyword ASC
         """)
     List<MerchantCategoryRuleEntity> findAllAvailableForUser(@Param("userId") UUID userId);
+
+    Optional<MerchantCategoryRuleEntity> findByUserIdAndKeywordIgnoreCase(UUID userId, String keyword);
 }
