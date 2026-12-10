@@ -85,8 +85,7 @@ data class ExpenseBatchItemDto(
     val parserRuleKey: String?,
     val parseConfidence: String = "HIGH",
     val notes: String? = null,
-    val rememberMerchantCategory: Boolean? = null,
-    val deleted: Boolean? = null
+    val rememberMerchantCategory: Boolean? = null
 )
 
 @Serializable

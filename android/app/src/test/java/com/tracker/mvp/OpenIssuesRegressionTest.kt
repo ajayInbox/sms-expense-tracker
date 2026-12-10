@@ -349,6 +349,34 @@ class OpenIssuesRegressionTest {
     }
 
     @Test
+    fun batchCreatePayloadDoesNotSerializeUnknownDeletedField() = runBlocking {
+        val expenseId = UUID.randomUUID().toString()
+        db.expenseDao().upsert(
+            makeExpense(
+                id = expenseId,
+                status = "CONFIRMED",
+                syncState = ExpenseSyncState.PENDING_CREATE
+            )
+        )
+
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"createdIds":["$expenseId"],"duplicateIds":[],"errors":[],"duplicateServerIds":{}}"""
+            )
+        )
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("[]"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"items":[],"serverTime":"2026-12-01T00:00:00Z","hasMore":false,"nextCursor":null}"""))
+
+        expenseRepository.syncOutboxAndPull()
+
+        val batchReq = server.takeRequest()
+        assertThat(batchReq.method).isEqualTo("POST")
+        assertThat(batchReq.path).isEqualTo("/api/v1/expenses/batch")
+        assertThat(batchReq.body.readUtf8()).doesNotContain("\"deleted\"")
+    }
+
+    @Test
     fun dismissedUnparsedSmsCanBeRestoredAndDeleted() = runBlocking {
         val u1 = LocalUnparsedSmsEntity(
             id = "u-1",
