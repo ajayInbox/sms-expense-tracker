@@ -13,7 +13,6 @@ import com.tracker.mvp.data.repository.AuthRepository
 import com.tracker.mvp.data.repository.CategoryRepository
 import com.tracker.mvp.data.repository.ExpenseRepository
 import com.tracker.mvp.data.repository.RuleRepository
-import com.tracker.mvp.data.worker.InboxSyncWorker
 import com.tracker.mvp.data.worker.RuleSyncWorker
 import com.tracker.mvp.data.worker.WorkScheduler
 import com.tracker.mvp.domain.usecase.ExportCsvUseCase
@@ -45,7 +44,6 @@ data class SettingsUiState(
     val merchantRules: List<LocalMerchantRuleEntity> = emptyList(),
     val availableExportMonths: List<YearMonth> = (0..11).map { YearMonth.now().minusMonths(it.toLong()) },
     val isSyncingExpenses: Boolean = false,
-    val isScanningInbox: Boolean = false,
     val isUpdatingRules: Boolean = false,
     val isDeletingCategory: Boolean = false,
     val isSavingMerchantRule: Boolean = false,
@@ -64,7 +62,6 @@ class SettingsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val isSyncingExpenses = MutableStateFlow(false)
-    private val isScanningInbox = MutableStateFlow(false)
     private val isUpdatingRules = MutableStateFlow(false)
     private val isDeletingCategory = MutableStateFlow(false)
     private val isSavingMerchantRule = MutableStateFlow(false)
@@ -82,7 +79,6 @@ class SettingsViewModel @Inject constructor(
         categoryRepository.observeMerchantRules(),
         expenseRepository.observeEarliestConfirmedEpochMs(),
         isSyncingExpenses,
-        isScanningInbox,
         isUpdatingRules,
         isDeletingCategory,
         isSavingMerchantRule,
@@ -118,11 +114,10 @@ class SettingsViewModel @Inject constructor(
             merchantRules = merchantRules,
             availableExportMonths = buildExportMonths(earliestConfirmedMs),
             isSyncingExpenses = values[10] as Boolean,
-            isScanningInbox = values[11] as Boolean,
-            isUpdatingRules = values[12] as Boolean,
-            isDeletingCategory = values[13] as Boolean,
-            isSavingMerchantRule = values[14] as Boolean,
-            statusMessage = values[15] as String?
+            isUpdatingRules = values[11] as Boolean,
+            isDeletingCategory = values[12] as Boolean,
+            isSavingMerchantRule = values[13] as Boolean,
+            statusMessage = values[14] as String?
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsUiState())
 
@@ -192,28 +187,6 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             expenseRepository.clearSyncErrors()
             syncNow()
-        }
-    }
-
-    fun scanInbox(daysBack: Int = 30) {
-        if (isScanningInbox.value) return
-        val workId = workScheduler.enqueueInboxSync(daysBack)
-        isScanningInbox.value = true
-        viewModelScope.launch {
-            try {
-                val info = workScheduler.observeWorkInfo(workId)
-                    .first { it != null && it.state.isFinished }
-                if (info?.state == WorkInfo.State.SUCCEEDED) {
-                    val scanned = info.outputData.getInt(InboxSyncWorker.KEY_OUT_SCANNED, 0)
-                    val drafts = info.outputData.getInt(InboxSyncWorker.KEY_OUT_DRAFTS, 0)
-                    val unparsed = info.outputData.getInt(InboxSyncWorker.KEY_OUT_UNPARSED, 0)
-                    statusMessage.value = "Scanned $scanned SMS → $drafts drafts, $unparsed unrecognized"
-                } else {
-                    statusMessage.value = "SMS inbox scan failed"
-                }
-            } finally {
-                isScanningInbox.value = false
-            }
         }
     }
 

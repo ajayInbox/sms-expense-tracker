@@ -1,7 +1,5 @@
 package com.tracker.mvp.presentation.screens.settings
 
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -65,7 +63,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -80,7 +77,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tracker.mvp.BuildConfig
@@ -113,7 +109,6 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var selectedDays by remember { mutableIntStateOf(30) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var logoutAllDevices by remember { mutableStateOf(false) }
     var showRulesDialog by remember { mutableStateOf(false) }
@@ -125,18 +120,6 @@ fun SettingsScreen(
     var exportRangeStart by remember { mutableStateOf(YearMonth.now().atDay(1)) }
     var exportRangeEnd by remember { mutableStateOf(LocalDate.now()) }
     var pickingStartDate by remember { mutableStateOf<Boolean?>(null) }
-
-    val smsPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
-            viewModel.scanInbox(selectedDays)
-        } else {
-            scope.launch {
-                snackbarHostState.showSnackbar("SMS permission is required to scan inbox")
-            }
-        }
-    }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/csv")
@@ -680,33 +663,6 @@ fun SettingsScreen(
                         text = "Local Rules: v${uiState.syncPrefs.localRulesVersion} (${uiState.activeRulesCount} active rules)",
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    Text("Inbox Scan Window", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(7, 30, 90).forEach { days ->
-                            FilterChip(
-                                selected = selectedDays == days,
-                                onClick = { selectedDays = days },
-                                label = { Text("${days}d") }
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = {
-                            val hasSmsPermission = ContextCompat.checkSelfPermission(
-                                context,
-                                Manifest.permission.READ_SMS
-                            ) == PackageManager.PERMISSION_GRANTED
-                            if (hasSmsPermission) {
-                                viewModel.scanInbox(selectedDays)
-                            } else {
-                                smsPermissionLauncher.launch(Manifest.permission.READ_SMS)
-                            }
-                        },
-                        enabled = !uiState.isScanningInbox,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(if (uiState.isScanningInbox) "Scanning..." else "Scan Inbox (${selectedDays}d)")
-                    }
                     OutlinedButton(
                         onClick = { viewModel.checkForRuleUpdates() },
                         enabled = !uiState.isUpdatingRules,
