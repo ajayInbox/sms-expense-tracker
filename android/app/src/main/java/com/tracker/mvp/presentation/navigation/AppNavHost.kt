@@ -1,7 +1,9 @@
 package com.tracker.mvp.presentation.navigation
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.MarkEmailUnread
@@ -23,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -45,13 +48,17 @@ import com.tracker.mvp.presentation.screens.home.ExpensesHomeViewModel
 import com.tracker.mvp.presentation.screens.onboarding.OnboardingPermissionScreen
 import com.tracker.mvp.presentation.screens.review.ReviewQueueScreen
 import com.tracker.mvp.presentation.screens.settings.CategoriesScreen
+import com.tracker.mvp.presentation.screens.settings.MerchantRulesScreen
 import com.tracker.mvp.presentation.screens.settings.SettingsScreen
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 object Routes {
@@ -60,6 +67,7 @@ object Routes {
     const val ONBOARDING = "onboarding"
     const val MAIN = "main"
     const val CATEGORIES = "categories"
+    const val MERCHANT_RULES = "merchant_rules"
 }
 
 @HiltViewModel
@@ -74,13 +82,17 @@ class AppShellViewModel @Inject constructor(
     ) { drafts, unparsed -> drafts + unparsed }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
-    val initialRoute: String = run {
-        val loggedIn = authRepository.sessionFlow.value != null
-        if (!loggedIn) {
-            Routes.SIGN_IN
-        } else {
-            val onboarded = runBlocking { syncPreferences.preferencesFlow.first().onboardingCompleted }
-            if (onboarded) Routes.MAIN else Routes.ONBOARDING
+    private val _startDestination = MutableStateFlow(
+        if (authRepository.sessionFlow.value == null) Routes.SIGN_IN else null
+    )
+    val startDestination: StateFlow<String?> = _startDestination.asStateFlow()
+
+    init {
+        if (_startDestination.value == null) {
+            viewModelScope.launch {
+                val onboarded = syncPreferences.preferencesFlow.first().onboardingCompleted
+                _startDestination.value = if (onboarded) Routes.MAIN else Routes.ONBOARDING
+            }
         }
     }
 }
@@ -89,6 +101,7 @@ class AppShellViewModel @Inject constructor(
 fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
     val navController = rememberNavController()
     val reviewBadge by shellViewModel.reviewBadgeCount.collectAsStateWithLifecycle()
+    val resolvedStartDestination by shellViewModel.startDestination.collectAsStateWithLifecycle()
     var selectedMainTab by rememberSaveable { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
@@ -99,9 +112,20 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
         }
     }
 
+    val startDest = resolvedStartDestination
+    if (startDest == null) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
     NavHost(
         navController = navController,
-        startDestination = shellViewModel.initialRoute
+        startDestination = startDest
     ) {
         composable(Routes.SIGN_IN) {
             SignInScreen(
@@ -240,6 +264,7 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
                         2 -> ReviewQueueScreen()
                         else -> SettingsScreen(
                             onOpenCategories = { navController.navigate(Routes.CATEGORIES) },
+                            onOpenMerchantRules = { navController.navigate(Routes.MERCHANT_RULES) },
                             onLoggedOut = {
                                 navController.navigate(Routes.SIGN_IN) {
                                     popUpTo(0) { inclusive = true }
@@ -253,6 +278,10 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
 
         composable(Routes.CATEGORIES) {
             CategoriesScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.MERCHANT_RULES) {
+            MerchantRulesScreen(onBack = { navController.popBackStack() })
         }
     }
 }

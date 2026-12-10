@@ -3,6 +3,7 @@ package com.tracker.parser
 import com.google.re2j.Matcher
 import com.google.re2j.Pattern
 import com.google.re2j.PatternSyntaxException
+import com.tracker.parser.model.Direction
 import com.tracker.parser.model.InstrumentType
 import com.tracker.parser.model.ParseConfidence
 import com.tracker.parser.model.ParseResult
@@ -31,15 +32,15 @@ class SmsParserEngine {
 
     private val patternCache = ConcurrentHashMap<RuleCacheKey, CompiledRule>()
 
-    fun parse(sms: RawSms, rules: List<ParserRule>): ParseResult {
-        when (val preFilter = SmsPreFilter.evaluate(sms.sender, sms.body)) {
+    fun parse(sms: RawSms, rules: List<ParserRule>, includeCredits: Boolean = true): ParseResult {
+        when (val preFilter = SmsPreFilter.evaluate(sms.sender, sms.body, includeCredits)) {
             is SmsPreFilter.PreFilterResult.Ignored -> return ParseResult.Ignored(preFilter.reason)
             SmsPreFilter.PreFilterResult.Pass -> Unit
         }
 
         val sortedRules = rules
             .asSequence()
-            .filter { it.isActive }
+            .filter { it.isActive && (includeCredits || it.directionDefault != Direction.CREDIT) }
             .sortedWith(compareBy<ParserRule> { it.tier.order }.thenBy { it.priority })
             .toList()
 

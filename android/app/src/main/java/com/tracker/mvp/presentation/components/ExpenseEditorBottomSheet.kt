@@ -17,7 +17,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -62,6 +64,7 @@ data class ExpenseEditorInitialState(
     val categoryId: String = "cat_other",
     val occurredAtEpochMs: Long = System.currentTimeMillis(),
     val paymentInstrument: String = "Cash",
+    val direction: String = "DEBIT",
     val notes: String = "",
     val rawSmsSender: String? = null,
     val rawSmsBody: String? = null,
@@ -83,7 +86,8 @@ fun ExpenseEditorBottomSheet(
         occurredAtEpochMs: Long,
         paymentInstrument: String?,
         notes: String?,
-        rememberMerchantCategory: Boolean
+        rememberMerchantCategory: Boolean,
+        direction: String
     ) -> Unit,
     onDelete: (() -> Unit)? = null,
     onReportFormat: (() -> Unit)? = null
@@ -91,6 +95,9 @@ fun ExpenseEditorBottomSheet(
     var amountText by remember(initial) { mutableStateOf(CurrencyFormatter.paiseToInputString(initial.amountPaise)) }
     var merchantText by remember(initial) { mutableStateOf(initial.merchant) }
     var selectedCategoryId by remember(initial) { mutableStateOf(initial.categoryId) }
+    var selectedDirection by remember(initial) {
+        mutableStateOf(if (initial.direction == "CREDIT") "CREDIT" else "DEBIT")
+    }
     var occurredAtMs by remember(initial) { mutableLongStateOf(initial.occurredAtEpochMs) }
     var instrumentText by remember(initial) { mutableStateOf(initial.paymentInstrument) }
     var notesText by remember(initial) { mutableStateOf(initial.notes) }
@@ -100,6 +107,7 @@ fun ExpenseEditorBottomSheet(
 
     var showDatePicker by remember { mutableStateOf(false) }
     var showTimePicker by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val zone = ZoneId.systemDefault()
     val dateTimeFmt = remember { DateTimeFormatter.ofPattern("dd MMM yyyy · h:mm a") }
@@ -175,6 +183,20 @@ fun ExpenseEditorBottomSheet(
                         Text("Report SMS Format for Better Rule")
                     }
                 }
+            }
+
+            Text("Type", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = selectedDirection == "DEBIT",
+                    onClick = { selectedDirection = "DEBIT" },
+                    label = { Text("Expense (Debit)") }
+                )
+                FilterChip(
+                    selected = selectedDirection == "CREDIT",
+                    onClick = { selectedDirection = "CREDIT" },
+                    label = { Text("Credit / Refund") }
+                )
             }
 
             OutlinedTextField(
@@ -310,7 +332,7 @@ fun ExpenseEditorBottomSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (onDelete != null) {
-                    OutlinedButton(onClick = onDelete) {
+                    OutlinedButton(onClick = { showDeleteConfirm = true }) {
                         Text("Delete", color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -334,11 +356,12 @@ fun ExpenseEditorBottomSheet(
                             occurredAtMs,
                             instrumentText.takeIf { it.isNotBlank() },
                             notesText.takeIf { it.isNotBlank() },
-                            rememberMerchant
+                            rememberMerchant,
+                            selectedDirection
                         )
                     }
                 ) {
-                    Text(if (initial.isDraft) "Confirm Expense" else "Save")
+                    Text(if (initial.isDraft) "Confirm" else "Save")
                 }
             }
             Spacer(modifier = Modifier.height(16.dp))
@@ -391,6 +414,33 @@ fun ExpenseEditorBottomSheet(
                 TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
             },
             text = { TimePicker(state = timeState) }
+        )
+    }
+
+    if (showDeleteConfirm && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete Transaction?") },
+            text = {
+                Text("Remove ${merchantText.trim().ifBlank { "this transaction" }} from your ledger? You can undo right after deleting.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            }
         )
     }
 }

@@ -36,14 +36,17 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
 
         val rules = parserRuleDao.getActiveRules().map { it.toParserModel() }
         val merchantRules = merchantRuleDao.getAll()
-        val localRulesVersion = syncPreferences.snapshot().localRulesVersion
+        val prefs = syncPreferences.snapshot()
+        val localRulesVersion = prefs.localRulesVersion
+        val includeCredits = prefs.trackCreditSmsEnabled
         var resolvedCount = 0
 
         for (item in candidates) {
             when (
                 val result = parserEngine.parse(
                     RawSms(item.sender, item.rawBody, item.receivedAtEpochMs),
-                    rules
+                    rules,
+                    includeCredits = includeCredits
                 )
             ) {
                 is ParseResult.Parsed -> {
@@ -115,7 +118,11 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
             for (draft in lowConfidenceDrafts) {
                 val sender = draft.rawSmsSender ?: continue
                 val body = draft.rawSmsBody ?: continue
-                val result = parserEngine.parse(RawSms(sender, body, draft.occurredAtEpochMs), higherTierRules)
+                val result = parserEngine.parse(
+                    RawSms(sender, body, draft.occurredAtEpochMs),
+                    higherTierRules,
+                    includeCredits = includeCredits
+                )
                 if (result is ParseResult.Parsed) {
                     val now = System.currentTimeMillis()
                     val resolvedCategoryId = if (draft.categoryId == "cat_other") {

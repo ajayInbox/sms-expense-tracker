@@ -216,6 +216,30 @@
       "priority": 100,
       "version": 18,
       "isActive": true
+    },
+    {
+      "ruleKey": "generic_bank_credit_v1",
+      "bankName": "GENERIC",
+      "tier": "BANK_TEMPLATE",
+      "senderPattern": ".*",
+      "bodyPattern": "(?i)(?:rs\\.?|inr|₹)\\s*(?P<amount>[0-9,]+(?:\\.[0-9]{1,2})?)\\s+(?:has\\s+been\\s+|is\\s+)?(?:credited|deposited)\\s+(?:to|in)\\s+(?:your\\s+)?(?:(?P<bank>hdfc|icici|sbi|axis|kotak|idfc|yes|indusind|federal)\\s+(?:bank\\s+)?)?(?:a/c|ac|acct|account)\\s*(?:no\\.?\\s*)?(?:x+|\\*+)(?P<last4>\\d{4})(?:\\s+on\\s+[0-9]{1,2}[-/a-z0-9]+)?(?:\\s+(?:by|from|via|info[:\\s-]+)\\s+(?P<merchant>[a-z0-9._@-]+(?:\\s+[a-z0-9._&-]+){0,3}))?",
+      "directionDefault": "CREDIT",
+      "instrumentType": "BANK_ACCOUNT",
+      "priority": 35,
+      "version": 19,
+      "isActive": true
+    },
+    {
+      "ruleKey": "generic_credit_fallback_v1",
+      "bankName": "GENERIC",
+      "tier": "GENERIC",
+      "senderPattern": ".*",
+      "bodyPattern": "(?i)(?:refund|cashback|credit|received)?.*?(?:rs\\.?|inr|₹)\\s*(?P<amount>[0-9,]+(?:\\.[0-9]{1,2})?).*?(?:credited|refunded|refund|cashback|deposited|received).*?(?:(?:a/c|ac|acct|card)\\s*(?:ending\\s+|no\\.?\\s*)?(?:x+|\\*+)?(?P<last4>\\d{4}))?(?:.*?(?:from|by|at|via|towards)\\s+(?P<merchant>[a-z0-9._@-]+(?:\\s+[a-z0-9._&-]+){0,3}))?",
+      "directionDefault": "CREDIT",
+      "instrumentType": "BANK_ACCOUNT",
+      "priority": 105,
+      "version": 20,
+      "isActive": true
     }
   ]
 }

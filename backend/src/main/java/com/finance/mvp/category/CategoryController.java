@@ -4,6 +4,7 @@ import com.finance.mvp.auth.AuthenticatedUser;
 import com.finance.mvp.category.CategoryDtos.CategoryDto;
 import com.finance.mvp.category.CategoryDtos.CreateCategoryRequest;
 import com.finance.mvp.category.CategoryDtos.MerchantRuleDto;
+import com.finance.mvp.category.CategoryDtos.UpsertMerchantRuleRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -53,5 +54,22 @@ public class CategoryController {
     @GetMapping("/merchant-rules")
     public List<MerchantRuleDto> listMerchantRules(@AuthenticationPrincipal AuthenticatedUser user) {
         return categoryService.listMergedMerchantRules(user);
+    }
+
+    @PostMapping("/merchant-rules")
+    public MerchantRuleDto upsertMerchantRule(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @Valid @RequestBody UpsertMerchantRuleRequest request
+    ) {
+        return categoryService.upsertUserMerchantRule(user, request);
+    }
+
+    @DeleteMapping("/merchant-rules/{id}")
+    public ResponseEntity<Void> deleteMerchantRule(
+        @AuthenticationPrincipal AuthenticatedUser user,
+        @PathVariable java.util.UUID id
+    ) {
+        categoryService.deleteUserMerchantRule(user, id);
+        return ResponseEntity.noContent().build();
     }
 }

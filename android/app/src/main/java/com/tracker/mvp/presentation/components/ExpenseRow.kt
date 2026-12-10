@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -110,16 +111,30 @@ fun ExpenseRow(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            val isCredit = expense.direction == "CREDIT"
             Text(
-                text = CurrencyFormatter.formatPaise(expense.amountPaise),
+                text = (if (isCredit) "+ " else "") + CurrencyFormatter.formatPaise(expense.amountPaise),
                 style = MaterialTheme.typography.bodyLarge.copy(
                     fontFeatureSettings = "tnum"
                 ),
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = if (isCredit) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurface
             )
             val hasSyncError = !expense.syncError.isNullOrBlank()
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (isCredit) {
+                    Surface(
+                        color = Color(0xFFDCFCE7),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "Credit",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = Color(0xFF166534),
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (hasSyncError) {
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,

@@ -16,6 +16,7 @@ import com.tracker.mvp.data.remote.dto.ExpenseDto
 import com.tracker.mvp.data.remote.dto.PatchExpenseRequestDto
 import com.tracker.mvp.data.remote.dto.SubmitUnparsedReportRequestDto
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import retrofit2.HttpException
 import java.time.Instant
 import java.time.YearMonth
@@ -46,6 +47,12 @@ class ExpenseRepository @Inject constructor(
 
     fun observeDraftCount(): Flow<Int> = expenseDao.observeDraftCount()
 
+    fun observeActiveCountsByCategory(): Flow<Map<String, Int>> =
+        expenseDao.observeActiveCountsByCategory()
+            .map { rows -> rows.associate { it.categoryId to it.activeCount } }
+
+    fun observeEarliestConfirmedEpochMs(): Flow<Long?> = expenseDao.observeEarliestConfirmedEpochMs()
+
     fun observePendingOutboxCount(): Flow<Int> = expenseDao.observePendingOutboxCount()
 
     fun observeSyncErrorCount(): Flow<Int> = expenseDao.observeSyncErrorCount()
@@ -57,6 +64,8 @@ class ExpenseRepository @Inject constructor(
     }
 
     fun observePendingUnparsed(): Flow<List<LocalUnparsedSmsEntity>> = unparsedSmsDao.observePendingOrReported()
+
+    fun observeDismissedUnparsed(): Flow<List<LocalUnparsedSmsEntity>> = unparsedSmsDao.observeDismissed()
 
     fun observePendingUnparsedCount(): Flow<Int> = unparsedSmsDao.observePendingOrReportedCount()
 
@@ -95,10 +104,12 @@ class ExpenseRepository @Inject constructor(
         notes: String?,
         status: String,
         rememberMerchantCategory: Boolean,
-        linkedUnparsedId: String? = null
+        linkedUnparsedId: String? = null,
+        direction: String = "DEBIT"
     ): LocalExpenseEntity {
         val now = System.currentTimeMillis()
         val existing = existingId?.let { expenseDao.getById(it) }
+        val normalizedDirection = if (direction.equals("CREDIT", ignoreCase = true)) "CREDIT" else "DEBIT"
         val entity = if (existing != null) {
             val nextSync = if (existing.syncState == ExpenseSyncState.PENDING_CREATE) {
                 ExpenseSyncState.PENDING_CREATE
@@ -107,6 +118,7 @@ class ExpenseRepository @Inject constructor(
             }
             existing.copy(
                 amountPaise = amountPaise,
+                direction = normalizedDirection,
                 merchant = merchant.trim(),
                 categoryId = categoryId,
                 occurredAtEpochMs = occurredAtEpochMs,
@@ -125,7 +137,7 @@ class ExpenseRepository @Inject constructor(
                 source = "MANUAL",
                 amountPaise = amountPaise,
                 currency = "INR",
-                direction = "DEBIT",
+                direction = normalizedDirection,
                 merchant = merchant.trim(),
                 paymentInstrument = paymentInstrument?.takeIf { it.isNotBlank() },
                 accountLast4 = null,
@@ -187,8 +199,35 @@ class ExpenseRepository @Inject constructor(
         )
     }
 
+    suspend fun restoreDeletedExpense(expenseId: String) {
+        val existing = expenseDao.getById(expenseId) ?: return
+        if (!existing.deleted) return
+        expenseDao.upsert(
+            existing.copy(
+                deleted = false,
+                updatedAtEpochMs = System.currentTimeMillis(),
+                syncState = ExpenseSyncState.PENDING_UPDATE,
+                syncError = null
+            )
+        )
+    }
+
     suspend fun dismissUnparsed(unparsedId: String) {
         unparsedSmsDao.updateStatus(unparsedId, UnparsedSmsStatus.DISMISSED, null)
+    }
+
+    suspend fun restoreUnparsed(unparsedId: String) {
+        val item = unparsedSmsDao.getById(unparsedId) ?: return
+        val restoredStatus = if (!item.remoteReportId.isNullOrBlank()) {
+            UnparsedSmsStatus.REPORTED
+        } else {
+            UnparsedSmsStatus.PENDING
+        }
+        unparsedSmsDao.updateStatus(unparsedId, restoredStatus, item.linkedExpenseId)
+    }
+
+    suspend fun deleteUnparsed(unparsedId: String) {
+        unparsedSmsDao.deleteById(unparsedId)
     }
 
     suspend fun reportUnparsedFormat(unparsedId: String, maskedBody: String): Result<Unit> {
@@ -242,26 +281,7 @@ class ExpenseRepository @Inject constructor(
             createAfterMs = creates.last().updatedAtEpochMs
             createAfterId = creates.last().id
 
-            val batchItems = creates.map { e ->
-                ExpenseBatchItemDto(
-                    id = e.id,
-                    smsFingerprint = e.smsFingerprint,
-                    status = e.status,
-                    source = e.source,
-                    amountPaise = e.amountPaise,
-                    currency = e.currency,
-                    direction = e.direction,
-                    merchant = e.merchant,
-                    paymentInstrument = e.paymentInstrument,
-                    accountLast4 = e.accountLast4,
-                    categoryId = e.categoryId,
-                    occurredAt = Instant.ofEpochMilli(e.occurredAtEpochMs).toString(),
-                    parserRuleKey = e.parserRuleKey,
-                    parseConfidence = e.parseConfidence,
-                    notes = e.notes,
-                    rememberMerchantCategory = hasUserOverrideFor(e.merchant, e.categoryId)
-                )
-            }
+            val batchItems = creates.map { e -> e.toBatchItemDto() }
             val resp = apiService.ingestExpenseBatch(ExpenseBatchRequestDto(batchItems))
             val directSyncedIds = mutableListOf<String>()
             directSyncedIds.addAll(resp.createdIds)
@@ -309,12 +329,26 @@ class ExpenseRepository @Inject constructor(
                             categoryId = item.categoryId,
                             occurredAt = Instant.ofEpochMilli(item.occurredAtEpochMs).toString(),
                             notes = item.notes,
-                            rememberMerchantCategory = hasUserOverrideFor(item.merchant, item.categoryId)
+                            rememberMerchantCategory = hasUserOverrideFor(item.merchant, item.categoryId),
+                            deleted = item.deleted
                         )
                     )
                     expenseDao.markSynced(listOf(item.id))
                 } catch (e: HttpException) {
-                    if (isNonRetryableClientError(e.code())) {
+                    if (e.code() == 404 && !item.deleted) {
+                        val createResp = apiService.ingestExpenseBatch(ExpenseBatchRequestDto(listOf(item.toBatchItemDto())))
+                        if (item.id in createResp.createdIds || item.id in createResp.duplicateIds) {
+                            val dupServerId = createResp.duplicateServerIds[item.id]
+                            if (dupServerId != null && dupServerId != item.id) {
+                                reconcileClientDuplicate(item.id, dupServerId)
+                            } else {
+                                expenseDao.markSynced(listOf(item.id))
+                            }
+                        } else if (createResp.errors.isNotEmpty()) {
+                            val err = createResp.errors.first()
+                            expenseDao.upsert(item.copy(syncError = "${err.code}: ${err.message}"))
+                        }
+                    } else if (isNonRetryableClientError(e.code())) {
                         expenseDao.upsert(item.copy(syncError = "HTTP_${e.code()}: Update rejected"))
                     } else {
                         throw e
@@ -417,6 +451,25 @@ class ExpenseRepository @Inject constructor(
             syncPreferences.setLastExpensePullCursor(fallbackServerTime, null)
         }
     }
+
+    private suspend fun LocalExpenseEntity.toBatchItemDto(): ExpenseBatchItemDto = ExpenseBatchItemDto(
+        id = id,
+        smsFingerprint = smsFingerprint,
+        status = status,
+        source = source,
+        amountPaise = amountPaise,
+        currency = currency,
+        direction = direction,
+        merchant = merchant,
+        paymentInstrument = paymentInstrument,
+        accountLast4 = accountLast4,
+        categoryId = categoryId,
+        occurredAt = Instant.ofEpochMilli(occurredAtEpochMs).toString(),
+        parserRuleKey = parserRuleKey,
+        parseConfidence = parseConfidence,
+        notes = notes,
+        rememberMerchantCategory = hasUserOverrideFor(merchant, categoryId)
+    )
 
     private fun isNonRetryableClientError(statusCode: Int): Boolean {
         return statusCode in 400..499 && statusCode != 401 && statusCode != 408 && statusCode != 429

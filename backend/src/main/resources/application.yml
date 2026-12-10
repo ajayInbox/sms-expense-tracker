@@ -38,6 +38,8 @@ app:
     secret: ${JWT_SECRET:dev-only-change-this-secret-key-at-least-32-bytes-long}
     access-token-ttl-seconds: ${JWT_ACCESS_TTL_SECONDS:900}
     refresh-token-ttl-seconds: ${JWT_REFRESH_TTL_SECONDS:2592000}
+    refresh-token-cleanup-retention-days: ${JWT_REFRESH_CLEANUP_RETENTION_DAYS:7}
+    refresh-token-cleanup-cron: ${JWT_REFRESH_CLEANUP_CRON:0 0 3 * * *}
   admin:
     seed-enabled: ${ADMIN_SEED_ENABLED:false}
     email: ${ADMIN_EMAIL:admin@financetracker.local}

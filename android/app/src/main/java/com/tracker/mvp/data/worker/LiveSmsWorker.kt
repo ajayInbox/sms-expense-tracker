@@ -50,15 +50,31 @@ class LiveSmsWorker @AssistedInject constructor(
 
         if (summary.draftsCreated > 0) {
             summary.createdDrafts.firstOrNull()?.let { draft ->
-                postDraftNotification(draft)
+                val formatted = formatRupees(draft.amountPaise)
+                val prefix = if (draft.direction == "CREDIT") "New credit draft" else "New draft"
+                postReviewNotification(
+                    notificationId = draft.id.hashCode(),
+                    title = "$prefix: $formatted at ${draft.merchant}",
+                    body = "Tap to review and confirm in RupeeLedger"
+                )
             }
             workScheduler.enqueueExpenseSync()
+        } else if (summary.unparsedCreated > 0) {
+            postReviewNotification(
+                notificationId = ("unparsed_${sender}_${timestampMs}").hashCode(),
+                title = "Unrecognized bank SMS from $sender",
+                body = "Tap to log manually or report the SMS format in RupeeLedger"
+            )
         }
 
         return Result.success()
     }
 
-    private fun postDraftNotification(draft: LocalExpenseEntity) {
+    private fun postReviewNotification(
+        notificationId: Int,
+        title: String,
+        body: String
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 applicationContext,
@@ -75,27 +91,26 @@ class LiveSmsWorker @AssistedInject constructor(
         )
         manager.createNotificationChannel(channel)
 
-        val formatted = formatRupees(draft.amountPaise)
         val launchIntent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,
-            draft.id.hashCode(),
+            notificationId,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = NotificationCompat.Builder(applicationContext, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("New draft: $formatted at ${draft.merchant}")
-            .setContentText("Tap to review and confirm in RupeeLedger")
+            .setContentTitle(title)
+            .setContentText(body)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
             .build()
 
         runCatching {
-            NotificationManagerCompat.from(applicationContext).notify(draft.id.hashCode(), notification)
+            NotificationManagerCompat.from(applicationContext).notify(notificationId, notification)
         }
     }
 

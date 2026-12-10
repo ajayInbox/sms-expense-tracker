@@ -186,6 +186,9 @@ public class ExpenseService {
         if (request.notes() != null) {
             entity.setNotes(request.notes().isBlank() ? null : request.notes());
         }
+        if (request.deleted() != null) {
+            entity.setDeleted(request.deleted());
+        }
 
         entity = expenseRepository.saveAndFlush(entity);
 

@@ -51,6 +51,12 @@ public class AuthController {
         return ResponseEntity.noContent().build();
     }
 
+    @PostMapping("/logout-all")
+    public ResponseEntity<Void> logoutAll(@AuthenticationPrincipal AuthenticatedUser currentUser) {
+        authService.logoutAll(currentUser);
+        return ResponseEntity.noContent().build();
+    }
+
     @GetMapping("/me")
     public ResponseEntity<UserDto> me(@AuthenticationPrincipal AuthenticatedUser currentUser) {
         return ResponseEntity.ok(authService.getCurrentUser(currentUser));

@@ -7,6 +7,7 @@ import com.finance.mvp.auth.AuthDtos.RefreshRequest;
 import com.finance.mvp.auth.AuthDtos.RefreshResponse;
 import com.finance.mvp.auth.AuthDtos.RegisterRequest;
 import com.finance.mvp.auth.AuthDtos.UserDto;
+import com.finance.mvp.auth.AuthService;
 import com.finance.mvp.auth.UserRole;
 import com.finance.mvp.common.ApiError;
 import org.junit.jupiter.api.Test;
@@ -19,6 +20,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -30,6 +34,9 @@ class AuthLifecycleIntegrationTest extends AbstractPostgresIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private AuthService authService;
 
     @Test
     void flywaySeedsApplyAndFullAuthLifecycleSucceeds() {
@@ -140,5 +147,72 @@ class AuthLifecycleIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(adminLogin.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(adminLogin.getBody()).isNotNull();
         assertThat(adminLogin.getBody().user().role()).isEqualTo(UserRole.ADMIN);
+    }
+
+    @Test
+    void logoutAllRevokesAllSessionsAndCleanupPurgesOldTokens() {
+        String email = "multi-" + UUID.randomUUID() + "@example.com";
+        ResponseEntity<AuthResponse> reg = restTemplate.postForEntity(
+            "/api/v1/auth/register",
+            new RegisterRequest(email, "Password123!", "Multi Device"),
+            AuthResponse.class
+        );
+        assertThat(reg.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String token1 = reg.getBody().refreshToken();
+
+        ResponseEntity<AuthResponse> login2 = restTemplate.postForEntity(
+            "/api/v1/auth/login",
+            new LoginRequest(email, "Password123!"),
+            AuthResponse.class
+        );
+        assertThat(login2.getStatusCode()).isEqualTo(HttpStatus.OK);
+        String token2 = login2.getBody().refreshToken();
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(login2.getBody().accessToken());
+
+        ResponseEntity<Void> logoutAllResp = restTemplate.exchange(
+            "/api/v1/auth/logout-all",
+            HttpMethod.POST,
+            new HttpEntity<>(headers),
+            Void.class
+        );
+        assertThat(logoutAllResp.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+
+        ResponseEntity<ApiError> refresh1 = restTemplate.postForEntity(
+            "/api/v1/auth/refresh",
+            new RefreshRequest(token1),
+            ApiError.class
+        );
+        ResponseEntity<ApiError> refresh2 = restTemplate.postForEntity(
+            "/api/v1/auth/refresh",
+            new RefreshRequest(token2),
+            ApiError.class
+        );
+        assertThat(refresh1.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(refresh2.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        // Age one revoked token past retention and add an old expired token; keep a recent revoked token
+        UUID userId = reg.getBody().user().id();
+        UUID oldExpiredId = UUID.randomUUID();
+        Instant tenDaysAgo = Instant.now().minus(10, ChronoUnit.DAYS);
+        jdbcTemplate.update(
+            "INSERT INTO refresh_tokens (id, user_id, token_hash, expires_at, revoked, created_at) VALUES (?, ?, ?, ?, FALSE, ?)",
+            oldExpiredId, userId, "expired_hash_" + oldExpiredId, Timestamp.from(tenDaysAgo), Timestamp.from(tenDaysAgo.minus(1, ChronoUnit.DAYS))
+        );
+        jdbcTemplate.update(
+            "UPDATE refresh_tokens SET created_at = ? WHERE user_id = ? AND id = (SELECT id FROM refresh_tokens WHERE user_id = ? AND revoked = TRUE LIMIT 1)",
+            Timestamp.from(tenDaysAgo), userId, userId
+        );
+
+        int purged = authService.purgeStaleRefreshTokens();
+        assertThat(purged).isEqualTo(2);
+
+        Integer remaining = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM refresh_tokens WHERE user_id = ?",
+            Integer.class,
+            userId
+        );
+        assertThat(remaining).isEqualTo(1);
     }
 }

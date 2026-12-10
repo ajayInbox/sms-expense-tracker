@@ -99,8 +99,23 @@ public final class ExpenseDtos {
         @Size(max = 64) String categoryId,
         Instant occurredAt,
         String notes,
-        Boolean rememberMerchantCategory
+        Boolean rememberMerchantCategory,
+        Boolean deleted
     ) {
+        public PatchExpenseRequest(
+            ExpenseStatus status,
+            Long amountPaise,
+            ExpenseDirection direction,
+            String merchant,
+            String paymentInstrument,
+            String accountLast4,
+            String categoryId,
+            Instant occurredAt,
+            String notes,
+            Boolean rememberMerchantCategory
+        ) {
+            this(status, amountPaise, direction, merchant, paymentInstrument, accountLast4, categoryId, occurredAt, notes, rememberMerchantCategory, null);
+        }
     }
 
     public record ExpenseDto(

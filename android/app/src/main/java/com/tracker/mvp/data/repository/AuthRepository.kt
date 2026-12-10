@@ -75,10 +75,14 @@ class AuthRepository @Inject constructor(
 
     suspend fun pendingUnsyncedCount(): Int = expenseDao.getPendingOutboxCount()
 
-    suspend fun logout() {
-        val refreshToken = tokenStorage.getRefreshToken()
-        if (!refreshToken.isNullOrBlank()) {
-            runCatching { apiService.logout(LogoutRequestDto(refreshToken)) }
+    suspend fun logout(allDevices: Boolean = false) {
+        if (allDevices) {
+            runCatching { apiService.logoutAll() }
+        } else {
+            val refreshToken = tokenStorage.getRefreshToken()
+            if (!refreshToken.isNullOrBlank()) {
+                runCatching { apiService.logout(LogoutRequestDto(refreshToken)) }
+            }
         }
         tokenStorage.clear(emitExpired = false)
         workScheduler.cancelAllUserWorkAndAwait()

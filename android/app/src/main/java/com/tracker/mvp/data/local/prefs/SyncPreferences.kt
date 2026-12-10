@@ -28,6 +28,7 @@ data class SyncPrefsSnapshot(
     val lastScanDraftCount: Int = 0,
     val lastScanUnparsedCount: Int = 0,
     val autoDetectSmsEnabled: Boolean = true,
+    val trackCreditSmsEnabled: Boolean = true,
     val appThemeMode: String = "SYSTEM"
 )
 
@@ -48,6 +49,7 @@ class SyncPreferences @Inject constructor(
             lastScanDraftCount = prefs[LAST_SCAN_DRAFTS] ?: 0,
             lastScanUnparsedCount = prefs[LAST_SCAN_UNPARSED] ?: 0,
             autoDetectSmsEnabled = prefs[AUTO_DETECT_SMS_ENABLED] ?: true,
+            trackCreditSmsEnabled = prefs[TRACK_CREDIT_SMS_ENABLED] ?: true,
             appThemeMode = prefs[APP_THEME_MODE] ?: "SYSTEM"
         )
     }
@@ -94,6 +96,12 @@ class SyncPreferences @Inject constructor(
         }
     }
 
+    suspend fun setTrackCreditSmsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[TRACK_CREDIT_SMS_ENABLED] = enabled
+        }
+    }
+
     suspend fun setAppThemeMode(mode: String) {
         dataStore.edit { prefs ->
             prefs[APP_THEME_MODE] = mode
@@ -121,6 +129,7 @@ class SyncPreferences @Inject constructor(
         private val LAST_SCAN_DRAFTS = intPreferencesKey("last_scan_draft_count")
         private val LAST_SCAN_UNPARSED = intPreferencesKey("last_scan_unparsed_count")
         private val AUTO_DETECT_SMS_ENABLED = booleanPreferencesKey("auto_detect_sms_enabled")
+        private val TRACK_CREDIT_SMS_ENABLED = booleanPreferencesKey("track_credit_sms_enabled")
         private val APP_THEME_MODE = stringPreferencesKey("app_theme_mode")
     }
 }

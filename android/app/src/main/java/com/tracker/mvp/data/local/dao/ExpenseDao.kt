@@ -1,11 +1,17 @@
 package com.tracker.mvp.data.local.dao
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import kotlinx.coroutines.flow.Flow
+
+data class CategoryExpenseCount(
+    @ColumnInfo(name = "category_id") val categoryId: String,
+    @ColumnInfo(name = "active_count") val activeCount: Int
+)
 
 @Dao
 interface ExpenseDao {
@@ -32,6 +38,19 @@ interface ExpenseDao {
 
     @Query("SELECT COUNT(*) FROM expenses WHERE deleted = 0 AND status = 'DRAFT'")
     fun observeDraftCount(): Flow<Int>
+
+    @Query(
+        """
+        SELECT category_id, COUNT(*) AS active_count
+        FROM expenses
+        WHERE deleted = 0 AND status != 'IGNORED'
+        GROUP BY category_id
+        """
+    )
+    fun observeActiveCountsByCategory(): Flow<List<CategoryExpenseCount>>
+
+    @Query("SELECT MIN(occurred_at_epoch_ms) FROM expenses WHERE deleted = 0 AND status = 'CONFIRMED'")
+    fun observeEarliestConfirmedEpochMs(): Flow<Long?>
 
     @Query(
         """

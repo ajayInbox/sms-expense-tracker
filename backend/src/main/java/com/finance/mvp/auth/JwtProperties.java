@@ -6,6 +6,12 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public record JwtProperties(
     String secret,
     long accessTokenTtlSeconds,
-    long refreshTokenTtlSeconds
+    long refreshTokenTtlSeconds,
+    long refreshTokenCleanupRetentionDays
 ) {
+    public JwtProperties {
+        if (refreshTokenCleanupRetentionDays <= 0) {
+            refreshTokenCleanupRetentionDays = 7L;
+        }
+    }
 }

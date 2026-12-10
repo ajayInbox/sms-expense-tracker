@@ -6,6 +6,7 @@ import com.finance.mvp.auth.AuthDtos.RegisterRequest;
 import com.finance.mvp.category.CategoryDtos.CategoryDto;
 import com.finance.mvp.category.CategoryDtos.CreateCategoryRequest;
 import com.finance.mvp.category.CategoryDtos.MerchantRuleDto;
+import com.finance.mvp.category.CategoryDtos.UpsertMerchantRuleRequest;
 import com.finance.mvp.common.ApiError;
 import com.finance.mvp.common.PageResponse;
 import com.finance.mvp.expense.ExpenseDtos.ExpenseBatchItemRequest;
@@ -645,5 +646,82 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(emptyFollowup.getBody().hasMore()).isFalse();
         assertThat(emptyFollowup.getBody().nextCursor()).isNull();
         assertThat(emptyFollowup.getBody().serverTime()).isEqualTo(Instant.parse(nextUpdatedSince));
+    }
+
+    @Test
+    void userMerchantRulesCanBeCreatedUpdatedDeletedAndProtected() {
+        HttpHeaders userHeaders = registerAndAuthUser();
+        HttpHeaders otherUserHeaders = registerAndAuthUser();
+
+        // Create user override rule
+        ResponseEntity<MerchantRuleDto> createResp = restTemplate.exchange(
+            "/api/v1/merchant-rules",
+            HttpMethod.POST,
+            new HttpEntity<>(new UpsertMerchantRuleRequest("  Third Wave Coffee ", "cat_food"), userHeaders),
+            MerchantRuleDto.class
+        );
+        assertThat(createResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        MerchantRuleDto created = createResp.getBody();
+        assertThat(created).isNotNull();
+        assertThat(created.keyword()).isEqualTo("third wave coffee");
+        assertThat(created.categoryId()).isEqualTo("cat_food");
+        assertThat(created.isUserOverride()).isTrue();
+        assertThat(created.priority()).isEqualTo(10);
+
+        // Update same keyword to another category
+        ResponseEntity<MerchantRuleDto> updateResp = restTemplate.exchange(
+            "/api/v1/merchant-rules",
+            HttpMethod.POST,
+            new HttpEntity<>(new UpsertMerchantRuleRequest("third wave coffee", "cat_subscriptions"), userHeaders),
+            MerchantRuleDto.class
+        );
+        assertThat(updateResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(updateResp.getBody().id()).isEqualTo(created.id());
+        assertThat(updateResp.getBody().categoryId()).isEqualTo("cat_subscriptions");
+
+        // Another user cannot delete it -> 403
+        ResponseEntity<ApiError> crossUserDelete = restTemplate.exchange(
+            "/api/v1/merchant-rules/" + created.id(),
+            HttpMethod.DELETE,
+            new HttpEntity<>(otherUserHeaders),
+            ApiError.class
+        );
+        assertThat(crossUserDelete.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        // System global rule cannot be deleted -> 403
+        ResponseEntity<List<MerchantRuleDto>> rules = restTemplate.exchange(
+            "/api/v1/merchant-rules",
+            HttpMethod.GET,
+            new HttpEntity<>(userHeaders),
+            new ParameterizedTypeReference<>() {}
+        );
+        MerchantRuleDto globalRule = rules.getBody().stream()
+            .filter(r -> !r.isUserOverride())
+            .findFirst()
+            .orElseThrow();
+        ResponseEntity<ApiError> deleteGlobal = restTemplate.exchange(
+            "/api/v1/merchant-rules/" + globalRule.id(),
+            HttpMethod.DELETE,
+            new HttpEntity<>(userHeaders),
+            ApiError.class
+        );
+        assertThat(deleteGlobal.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+
+        // Owner can delete user rule -> 204
+        ResponseEntity<Void> deleteOwn = restTemplate.exchange(
+            "/api/v1/merchant-rules/" + created.id(),
+            HttpMethod.DELETE,
+            new HttpEntity<>(userHeaders),
+            Void.class
+        );
+        assertThat(deleteOwn.getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
+
+        ResponseEntity<List<MerchantRuleDto>> rulesAfter = restTemplate.exchange(
+            "/api/v1/merchant-rules",
+            HttpMethod.GET,
+            new HttpEntity<>(userHeaders),
+            new ParameterizedTypeReference<>() {}
+        );
+        assertThat(rulesAfter.getBody()).noneMatch(r -> r.id().equals(created.id()));
     }
 }

@@ -21,6 +21,15 @@ interface UnparsedSmsDao {
     @Query("SELECT COUNT(*) FROM unparsed_sms WHERE status IN ('PENDING', 'REPORTED')")
     fun observePendingOrReportedCount(): Flow<Int>
 
+    @Query(
+        """
+        SELECT * FROM unparsed_sms
+        WHERE status = 'DISMISSED'
+        ORDER BY received_at_epoch_ms DESC
+        """
+    )
+    fun observeDismissed(): Flow<List<LocalUnparsedSmsEntity>>
+
     @Query("SELECT * FROM unparsed_sms WHERE status IN ('PENDING', 'REPORTED') ORDER BY received_at_epoch_ms DESC")
     suspend fun getPendingOrReported(): List<LocalUnparsedSmsEntity>
 
@@ -59,6 +68,9 @@ interface UnparsedSmsDao {
 
     @Query("UPDATE unparsed_sms SET linked_expense_id = :newExpenseId WHERE linked_expense_id = :oldExpenseId")
     suspend fun relinkExpenseId(oldExpenseId: String, newExpenseId: String)
+
+    @Query("DELETE FROM unparsed_sms WHERE id = :id")
+    suspend fun deleteById(id: String)
 
     @Query("DELETE FROM unparsed_sms")
     suspend fun deleteAll()

@@ -5,6 +5,7 @@ import com.tracker.mvp.data.local.dao.ExpenseDao
 import com.tracker.mvp.data.local.dao.MerchantRuleDao
 import com.tracker.mvp.data.local.dao.ParserRuleDao
 import com.tracker.mvp.data.local.dao.UnparsedSmsDao
+import com.tracker.mvp.data.local.prefs.SyncPreferences
 import com.tracker.mvp.data.local.entity.ExpenseSyncState
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
@@ -40,8 +41,25 @@ class IngestSmsBatchUseCase @Inject constructor(
     private val merchantRuleDao: MerchantRuleDao,
     private val expenseDao: ExpenseDao,
     private val unparsedSmsDao: UnparsedSmsDao,
-    private val parserEngine: SmsParserEngine
+    private val parserEngine: SmsParserEngine,
+    private val syncPreferences: SyncPreferences?
 ) {
+    constructor(
+        databaseSeeder: DatabaseSeeder,
+        parserRuleDao: ParserRuleDao,
+        merchantRuleDao: MerchantRuleDao,
+        expenseDao: ExpenseDao,
+        unparsedSmsDao: UnparsedSmsDao,
+        parserEngine: SmsParserEngine
+    ) : this(
+        databaseSeeder = databaseSeeder,
+        parserRuleDao = parserRuleDao,
+        merchantRuleDao = merchantRuleDao,
+        expenseDao = expenseDao,
+        unparsedSmsDao = unparsedSmsDao,
+        parserEngine = parserEngine,
+        syncPreferences = null
+    )
     suspend operator fun invoke(
         messages: List<RawSms>,
         source: String
@@ -53,6 +71,7 @@ class IngestSmsBatchUseCase @Inject constructor(
         databaseSeeder.ensureSeeded()
         val rules = parserRuleDao.getActiveRules().map { it.toParserModel() }
         val merchantRules = merchantRuleDao.getAll()
+        val includeCredits = syncPreferences?.snapshot()?.trackCreditSmsEnabled ?: true
 
         var draftsCreated = 0
         var unparsedCreated = 0
@@ -65,7 +84,7 @@ class IngestSmsBatchUseCase @Inject constructor(
                 continue
             }
 
-            when (val result = parserEngine.parse(sms, rules)) {
+            when (val result = parserEngine.parse(sms, rules, includeCredits = includeCredits)) {
                 is ParseResult.Ignored -> {
                     ignoredCount++
                 }
