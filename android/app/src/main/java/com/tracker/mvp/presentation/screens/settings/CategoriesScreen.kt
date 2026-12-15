@@ -2,9 +2,12 @@ package com.tracker.mvp.presentation.screens.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,8 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -27,7 +32,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,7 +63,7 @@ import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.presentation.components.CategoryIconMapper
 import com.tracker.mvp.presentation.theme.AppColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun CategoriesScreen(
     onBack: () -> Unit,
@@ -318,46 +322,120 @@ fun CategoriesScreen(
     if (showAddDialog) {
         var name by remember { mutableStateOf("") }
         var selectedIcon by remember { mutableStateOf("coffee") }
-        val colors = listOf("#8D6E63", "#0EA5E9", "#10B981", "#F59E0B", "#EC4899")
+        val colors = listOf(
+            "#8D6E63", "#0EA5E9", "#10B981", "#F59E0B",
+            "#EC4899", "#8B5CF6", "#EF4444", "#14B8A6"
+        )
         var selectedColor by remember { mutableStateOf(colors.first()) }
+        val activeColor = CategoryIconMapper.colorFor(selectedColor)
 
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             title = { Text("New Category") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Category Name") },
-                        singleLine = true,
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxWidth()
-                    )
-                    Text("Icon", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("coffee", "shopping_bag", "restaurant", "category").forEach { icon ->
-                            FilterChip(
-                                selected = selectedIcon == icon,
-                                onClick = { selectedIcon = icon },
-                                label = { Text(icon.replace("_", " ")) }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(activeColor.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = CategoryIconMapper.iconFor(selectedIcon),
+                                contentDescription = null,
+                                tint = activeColor,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            label = { Text("Category Name") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
-                    Text("Color", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        colors.forEach { hex ->
-                            FilterChip(
-                                selected = selectedColor == hex,
-                                onClick = { selectedColor = hex },
-                                label = {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(CategoryIconMapper.colorFor(hex))
+
+                    val selectedOption = CategoryIconMapper.selectableIcons.firstOrNull { it.key == selectedIcon }
+                    Text(
+                        text = "Icon · ${selectedOption?.label ?: selectedIcon}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        CategoryIconMapper.selectableIcons.forEach { option ->
+                            val isSelected = selectedIcon == option.key
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) {
+                                    activeColor.copy(alpha = 0.18f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.5.dp else 0.5.dp,
+                                    color = if (isSelected) {
+                                        activeColor
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { selectedIcon = option.key }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = option.icon,
+                                        contentDescription = option.label,
+                                        tint = if (isSelected) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
-                            )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Color",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        colors.forEach { hex ->
+                            val chipColor = CategoryIconMapper.colorFor(hex)
+                            val isSelected = selectedColor == hex
+                            Surface(
+                                shape = CircleShape,
+                                color = chipColor,
+                                border = if (isSelected) {
+                                    BorderStroke(2.5.dp, MaterialTheme.colorScheme.onSurface)
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .clickable { selectedColor = hex }
+                            ) {}
                         }
                     }
                 }
