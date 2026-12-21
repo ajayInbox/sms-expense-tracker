@@ -1,7 +1,12 @@
 package com.tracker.mvp.presentation.screens.home
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.work.WorkInfo
 import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.prefs.SyncPreferences
@@ -9,15 +14,17 @@ import com.tracker.mvp.data.repository.CategoryRepository
 import com.tracker.mvp.data.repository.ExpenseRepository
 import com.tracker.mvp.data.worker.WorkScheduler
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -76,7 +83,8 @@ class ExpensesHomeViewModel @Inject constructor(
     private val expenseRepository: ExpenseRepository,
     categoryRepository: CategoryRepository,
     syncPreferences: SyncPreferences,
-    private val workScheduler: WorkScheduler
+    private val workScheduler: WorkScheduler,
+    @ApplicationContext private val appContext: Context
 ) : ViewModel() {
 
     private val homeMonth = MutableStateFlow(YearMonth.now())
@@ -301,14 +309,32 @@ class ExpensesHomeViewModel @Inject constructor(
     }
 
     fun refresh() {
+        if (isRefreshing.value) return
         viewModelScope.launch {
             isRefreshing.value = true
-            onResume()
-            expenseRepository.clearSyncErrors()
-            workScheduler.enqueueInboxSync()
-            workScheduler.enqueueExpenseSync()
-            delay(800)
-            isRefreshing.value = false
+            try {
+                onResume()
+                expenseRepository.clearSyncErrors()
+                val hasReadSms = ContextCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.READ_SMS
+                ) == PackageManager.PERMISSION_GRANTED
+                val workIds = buildList {
+                    add(workScheduler.enqueueRuleSync())
+                    if (hasReadSms) {
+                        add(workScheduler.enqueueInboxSync())
+                    }
+                    add(workScheduler.enqueueExpenseSync())
+                }
+                withTimeoutOrNull(15_000L) {
+                    workIds.forEach { id ->
+                        workScheduler.observeWorkInfo(id)
+                            .first { it != null && it.state.isFinished }
+                    }
+                }
+            } finally {
+                isRefreshing.value = false
+            }
         }
     }
 

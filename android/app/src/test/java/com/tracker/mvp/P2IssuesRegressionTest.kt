@@ -485,7 +485,8 @@ class P2IssuesRegressionTest {
             expenseRepository = expenseRepository,
             categoryRepository = categoryRepository,
             syncPreferences = syncPreferences,
-            workScheduler = workScheduler
+            workScheduler = workScheduler,
+            appContext = context
         )
         val collectJob = launch { vm.uiState.collect {} }
         awaitCondition { vm.uiState.value.unfilteredMonthTotalPaise == 50_000L }

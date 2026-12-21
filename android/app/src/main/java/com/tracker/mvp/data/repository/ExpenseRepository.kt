@@ -298,7 +298,46 @@ class ExpenseRepository @Inject constructor(
             val createSnapshots = creates.associateBy { it.id }
 
             val batchItems = creates.map { e -> e.toBatchItemDto() }
-            val resp = apiService.ingestExpenseBatch(ExpenseBatchRequestDto(batchItems))
+            val resp = try {
+                apiService.ingestExpenseBatch(ExpenseBatchRequestDto(batchItems))
+            } catch (e: HttpException) {
+                if (isNonRetryableClientError(e.code())) {
+                    // Isolate offending item(s) so valid creates and pull sync are never deadlocked (#38)
+                    val created = mutableListOf<String>()
+                    val dups = mutableListOf<String>()
+                    val dupMap = mutableMapOf<String, String>()
+                    val errs = mutableListOf<com.tracker.mvp.data.remote.dto.BatchItemErrorDto>()
+                    for ((index, singleItem) in batchItems.withIndex()) {
+                        try {
+                            val singleResp = apiService.ingestExpenseBatch(ExpenseBatchRequestDto(listOf(singleItem)))
+                            created.addAll(singleResp.createdIds)
+                            dups.addAll(singleResp.duplicateIds)
+                            dupMap.putAll(singleResp.duplicateServerIds)
+                            errs.addAll(singleResp.errors)
+                        } catch (singleEx: HttpException) {
+                            if (isNonRetryableClientError(singleEx.code())) {
+                                errs.add(
+                                    com.tracker.mvp.data.remote.dto.BatchItemErrorDto(
+                                        id = creates[index].id,
+                                        code = "HTTP_${singleEx.code()}",
+                                        message = "Create rejected by server validation"
+                                    )
+                                )
+                            } else {
+                                throw singleEx
+                            }
+                        }
+                    }
+                    com.tracker.mvp.data.remote.dto.ExpenseBatchResponseDto(
+                        createdIds = created,
+                        duplicateIds = dups,
+                        errors = errs,
+                        duplicateServerIds = dupMap
+                    )
+                } else {
+                    throw e
+                }
+            }
             if (!isSessionValid()) return
             val directSyncedIds = mutableListOf<String>()
             directSyncedIds.addAll(resp.createdIds)
@@ -348,11 +387,11 @@ class ExpenseRepository @Inject constructor(
                             amountPaise = item.amountPaise,
                             direction = item.direction,
                             merchant = item.merchant,
-                            paymentInstrument = item.paymentInstrument,
-                            accountLast4 = item.accountLast4,
+                            paymentInstrument = item.paymentInstrument ?: "",
+                            accountLast4 = item.accountLast4 ?: "",
                             categoryId = item.categoryId,
                             occurredAt = Instant.ofEpochMilli(item.occurredAtEpochMs).toString(),
-                            notes = item.notes,
+                            notes = item.notes ?: "",
                             rememberMerchantCategory = hasUserOverrideFor(item.merchant, item.categoryId),
                             deleted = item.deleted
                         )

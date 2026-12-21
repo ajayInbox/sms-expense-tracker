@@ -80,7 +80,8 @@ class IngestSmsBatchUseCase @Inject constructor(
 
         for (sms in messages) {
             val fingerprint = SmsFingerprinter.fingerprint(sms.sender, sms.body, sms.receivedAtMillis)
-            if (expenseDao.existsByFingerprint(fingerprint) || unparsedSmsDao.existsByFingerprint(fingerprint)) {
+            val candidateFingerprints = SmsFingerprinter.adjacentFingerprints(sms.sender, sms.body, sms.receivedAtMillis)
+            if (candidateFingerprints.any { fp -> expenseDao.existsByFingerprint(fp) || unparsedSmsDao.existsByFingerprint(fp) }) {
                 continue
             }
 
