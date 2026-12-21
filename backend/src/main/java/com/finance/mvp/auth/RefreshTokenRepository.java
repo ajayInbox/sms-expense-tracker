@@ -13,6 +13,10 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshTokenEntity
     Optional<RefreshTokenEntity> findByTokenHash(String tokenHash);
 
     @Modifying
+    @Query("UPDATE RefreshTokenEntity t SET t.revoked = true WHERE t.tokenHash = :tokenHash AND t.revoked = false AND t.expiresAt > :now")
+    int revokeIfActive(@Param("tokenHash") String tokenHash, @Param("now") Instant now);
+
+    @Modifying
     @Query("UPDATE RefreshTokenEntity t SET t.revoked = true WHERE t.userId = :userId AND t.revoked = false")
     int revokeAllByUserId(@Param("userId") UUID userId);
 

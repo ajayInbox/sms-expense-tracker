@@ -87,21 +87,25 @@ public class AuthService {
         return new AuthResponse(accessToken, refreshToken, jwtService.getAccessTokenTtlSeconds(), UserDto.from(user));
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = ApiException.class)
     public RefreshResponse refresh(RefreshRequest request) {
         String tokenHash = sha256Hex(request.refreshToken().trim());
+        Instant now = Instant.now();
+        int revokedCount = refreshTokenRepository.revokeIfActive(tokenHash, now);
+        if (revokedCount == 0) {
+            refreshTokenRepository.findByTokenHash(tokenHash).ifPresent(existing -> {
+                if (existing.isRevoked()) {
+                    refreshTokenRepository.revokeAllByUserId(existing.getUserId());
+                }
+            });
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "Refresh token is expired, revoked, or invalid");
+        }
+
         RefreshTokenEntity existing = refreshTokenRepository.findByTokenHash(tokenHash)
             .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "Refresh token is invalid"));
 
-        if (existing.isRevoked() || existing.getExpiresAt().isBefore(Instant.now())) {
-            throw new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "Refresh token is expired or revoked");
-        }
-
         UserEntity user = userRepository.findById(existing.getUserId())
             .orElseThrow(() -> new ApiException(HttpStatus.UNAUTHORIZED, "INVALID_REFRESH_TOKEN", "User no longer exists"));
-
-        existing.setRevoked(true);
-        refreshTokenRepository.save(existing);
 
         String newAccessToken = jwtService.generateAccessToken(user);
         String newRefreshToken = issueRefreshToken(user.getId());

@@ -113,7 +113,7 @@ public class ExpenseBatchRepository {
             return;
         }
         String keyword = merchant.trim().toLowerCase(Locale.ROOT);
-        if (!keyword.isEmpty() && !"unknown merchant".equals(keyword)) {
+        if (!keyword.isEmpty() && keyword.length() <= 120 && !"unknown merchant".equals(keyword)) {
             jdbcTemplate.update(
                 UPSERT_MERCHANT_RULE_SQL,
                 UUID.randomUUID(),
