@@ -82,6 +82,9 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
                     if (inserted != -1L) {
                         unparsedSmsDao.updateStatus(item.id, UnparsedSmsStatus.RESOLVED_BY_RULE, expenseId)
                         resolvedCount++
+                    } else {
+                        val existing = expenseDao.getByFingerprint(item.smsFingerprint)
+                        unparsedSmsDao.updateStatus(item.id, UnparsedSmsStatus.RESOLVED_BY_RULE, existing?.id)
                     }
                 }
                 is ParseResult.Unparsed -> {
@@ -91,6 +94,7 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
                         item.status == UnparsedSmsStatus.REPORTED &&
                         remoteReportId != null &&
                         reportedAtVersion != null &&
+                        reportedAtVersion > 0L &&
                         localRulesVersion > reportedAtVersion &&
                         (item.verifyFailedAtRulesVersion == null || item.verifyFailedAtRulesVersion < localRulesVersion)
                     ) {
@@ -109,7 +113,9 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
                         }
                     }
                 }
-                is ParseResult.Ignored -> Unit
+                is ParseResult.Ignored -> {
+                    unparsedSmsDao.updateStatus(item.id, UnparsedSmsStatus.DISMISSED, item.linkedExpenseId)
+                }
             }
         }
 
