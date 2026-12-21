@@ -10,7 +10,7 @@ object MerchantNormalizer {
     private val MULTI_SPACE = Regex("\\s+")
     private val PUNCT_EDGES = Regex("^[\\s.,;:\\-_/|*()]+|[\\s.,;:\\-_/|*()]+$")
     private val DATE_TAIL_REGEX = Regex(
-        "\\s+(?:on\\s+)?(?:\\d{1,2}[-/]\\w{2,4}(?:[-/]\\d{2,4})?|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2}|\\d{1,2})\\s*$",
+        "(?:\\s+(?:on\\s+)?(?:\\d{1,2}[-/]\\w{2,4}(?:[-/]\\d{2,4})?|\\d{4}[-/]\\d{1,2}[-/]\\d{1,2})|\\s+on\\s+\\d{1,2})\\s*$",
         RegexOption.IGNORE_CASE
     )
     private val REF_TAIL_REGEX = Regex("\\s+(?:upi|ref|utr|avl|bal)\\b.*$", RegexOption.IGNORE_CASE)
@@ -19,8 +19,8 @@ object MerchantNormalizer {
         if (rawMerchant.isNullOrBlank()) return "Unknown Merchant"
 
         var cleaned = rawMerchant
-            .replace(DATE_TAIL_REGEX, "")
             .replace(REF_TAIL_REGEX, "")
+            .replace(DATE_TAIL_REGEX, "")
             .replace(PUNCT_EDGES, "")
             .replace(MULTI_SPACE, " ")
             .trim()
@@ -29,7 +29,7 @@ object MerchantNormalizer {
         while (tokens.isNotEmpty() && tokens.last().trimEnd('.', ':', ';', '-', ',').lowercase(Locale.ROOT) in TRAILING_STOPWORDS) {
             tokens.removeAt(tokens.lastIndex)
         }
-        while (tokens.isNotEmpty() && tokens.first().trimEnd('.', ':', ';', '-', ',').lowercase(Locale.ROOT) in TRAILING_STOPWORDS) {
+        while (tokens.isNotEmpty() && tokens.first().trimStart('.', ':', ';', '-', ',').lowercase(Locale.ROOT) in TRAILING_STOPWORDS) {
             tokens.removeAt(0)
         }
         cleaned = tokens.joinToString(" ").replace(PUNCT_EDGES, "").trim()

@@ -11,18 +11,21 @@ object SmsPreFilter {
     private val PERSONAL_NUMBER_PATTERN = Pattern.compile("^\\+?[0-9]{7,}$")
     private val SENDER_STRIP_REGEX = Regex("[\\s().-]+")
 
-    private val OTP_PATTERN = Pattern.compile(
-        "(?i)\\b(otp|one time password|verification code|cvv|mpin|secret code|do not share)\\b"
+    private val STRONG_OTP_PATTERN = Pattern.compile(
+        "(?i)\\b(is\\s+your\\s+otp|your\\s+otp\\s+is|otp\\s+is|otp\\s+for|one[\\s-]+time\\s+password|verification\\s+code|mpin\\s+reset|use\\s+otp)\\b"
+    )
+    private val SECURITY_FOOTER_PATTERN = Pattern.compile(
+        "(?i)\\b(otp|cvv|mpin|secret\\s+code|do\\s+not\\s+share)\\b"
     )
     private val URL_PATTERN = Pattern.compile("(?i)https?://\\S+")
     private val FAILED_PATTERN = Pattern.compile(
         "(?i)\\b(failed|declined|unsuccessful|could not be processed|insufficient balance|rejected)\\b|(?:\\b(?:is|was|has been|will be|being)\\s+reversed\\b|\\breversed\\s+(?:to|back|for|due|in)\\b)"
     )
     private val STRICT_PROMO_PATTERN = Pattern.compile(
-        "(?i)\\b(statement is generated|min due|total due|pre-approved|apply now|emi available)\\b"
+        "(?i)\\b(statement is generated|min due|total due|pre-approved|apply now)\\b"
     )
     private val SOFT_PROMO_PATTERN = Pattern.compile(
-        "(?i)\\b(due on|kyc|click here|cashback up to|offer valid)\\b"
+        "(?i)\\b(due on|kyc|click here|cashback up to|offer valid|emi available)\\b"
     )
     private val STRICT_CREDIT_PROMO_PATTERN = Pattern.compile(
         "(?i)\\b(due on|cashback up to|offer valid)\\b"
@@ -49,7 +52,7 @@ object SmsPreFilter {
         if (body.isBlank()) {
             return PreFilterResult.Ignored("EMPTY_BODY")
         }
-        if (OTP_PATTERN.matcher(body).find()) {
+        if (STRONG_OTP_PATTERN.matcher(body).find()) {
             return PreFilterResult.Ignored("OTP_OR_AUTH")
         }
         val bodyWithoutUrls = URL_PATTERN.matcher(body).replaceAll(" ")
@@ -65,6 +68,10 @@ object SmsPreFilter {
             CREDIT_CUE_PATTERN.matcher(body).find() &&
             !STRICT_CREDIT_PROMO_PATTERN.matcher(body).find()
         val hasTransactionCue = hasDebitCue || hasCreditCue
+
+        if (SECURITY_FOOTER_PATTERN.matcher(body).find() && !hasTransactionCue) {
+            return PreFilterResult.Ignored("OTP_OR_AUTH")
+        }
 
         if (SOFT_PROMO_PATTERN.matcher(body).find() && !hasTransactionCue) {
             return PreFilterResult.Ignored("PROMO_OR_REMINDER")

@@ -155,8 +155,11 @@ class IngestSmsBatchUseCase @Inject constructor(
     companion object {
         fun resolveCategory(merchant: String, rules: List<LocalMerchantRuleEntity>): String {
             val lower = merchant.lowercase(Locale.ROOT)
-            return rules.firstOrNull { rule -> lower.contains(rule.keyword.lowercase(Locale.ROOT)) }?.categoryId
-                ?: "cat_other"
+            return rules.firstOrNull { rule ->
+                val kw = rule.keyword.trim().lowercase(Locale.ROOT)
+                if (kw.isEmpty()) return@firstOrNull false
+                Regex("(?<![a-z0-9])${Regex.escape(kw)}(?![a-z0-9])").containsMatchIn(lower)
+            }?.categoryId ?: "cat_other"
         }
 
         fun LocalParserRuleEntity.toParserModel(): ParserRule = ParserRule(
