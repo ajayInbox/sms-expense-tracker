@@ -175,6 +175,11 @@ public class RuleValidationService {
         String directionDefault = (candidate.directionDefault() != null && !candidate.directionDefault().isBlank())
             ? candidate.directionDefault().trim().toUpperCase(Locale.ROOT)
             : "DEBIT";
+        if (!"DEBIT".equals(directionDefault) && !"CREDIT".equals(directionDefault)) {
+            return invalidResult(candidate, normalizedRuleKey, "DEBIT", false, false, false,
+                null, null, null, 0, 0,
+                "directionDefault must be 'DEBIT' or 'CREDIT', got: " + directionDefault);
+        }
         RuleTier tier = candidate.tier();
 
         if (candidate.senderPattern() == null || candidate.senderPattern().isBlank()

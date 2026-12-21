@@ -6,6 +6,7 @@ import com.finance.mvp.rules.RuleEnums.RuleSource;
 import com.finance.mvp.rules.RuleEnums.RuleTier;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 import java.time.Instant;
@@ -168,7 +169,7 @@ public final class RuleDtos {
         @NotNull RuleTier tier,
         @NotBlank String senderPattern,
         @NotBlank String bodyPattern,
-        String directionDefault,
+        @Pattern(regexp = "^(?i)(DEBIT|CREDIT)$", message = "must be DEBIT or CREDIT") String directionDefault,
         @NotNull InstrumentType instrumentType,
         Integer priority,
         Boolean isActive,

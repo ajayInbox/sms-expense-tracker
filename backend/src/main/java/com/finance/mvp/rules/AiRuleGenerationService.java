@@ -14,6 +14,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Async;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.event.TransactionPhase;
@@ -155,66 +156,99 @@ public class AiRuleGenerationService {
         final String errorToPersist = lastError;
         final int additionalAttempts = extraAttempts;
 
-        transactionTemplate.executeWithoutResult(status -> {
-            UnparsedSmsReportEntity report = reportRepository.findById(reportId).orElse(null);
-            if (report == null) {
-                return;
-            }
-            if (additionalAttempts > 0) {
-                report.setAiAttempts(report.getAiAttempts() + additionalAttempts);
-            }
-            report.setAiCandidateJson(previewToPersist);
+        try {
+            transactionTemplate.executeWithoutResult(status -> {
+                UnparsedSmsReportEntity report = reportRepository.findById(reportId).orElse(null);
+                if (report == null || report.getStatus() != ReportStatus.AI_GENERATING) {
+                    log.info("Skipping AI completion for report {} because status is {} (expected AI_GENERATING)",
+                        reportId, report != null ? report.getStatus() : "null");
+                    return;
+                }
+                if (additionalAttempts > 0) {
+                    report.setAiAttempts(report.getAiAttempts() + additionalAttempts);
+                }
+                report.setAiCandidateJson(previewToPersist);
 
-            if (resolvedValidation != null && resolvedValidation.valid() && resolvedCandidate != null) {
-                if (aiProperties.isAutoActivate()) {
-                    String uniqueRuleKey = ensureUniqueAiRuleKey(resolvedValidation.preview().ruleKey(), reportId);
-                    String bankName = resolvedCandidate.bankName() != null && !resolvedCandidate.bankName().isBlank()
-                        ? resolvedCandidate.bankName().trim().toUpperCase(Locale.ROOT)
-                        : "UNKNOWN";
-                    jdbcTemplate.update(
-                        INSERT_AI_RULE_SQL,
-                        uniqueRuleKey,
-                        bankName.length() > 60 ? bankName.substring(0, 60) : bankName,
-                        resolvedValidation.preview().tier().name(),
-                        resolvedValidation.preview().senderPattern(),
-                        resolvedValidation.preview().bodyPattern(),
-                        resolvedValidation.preview().directionDefault(),
-                        resolvedValidation.preview().instrumentType().name(),
-                        RuleValidationService.AI_RULE_DEFAULT_PRIORITY,
-                        report.getMaskedBody(),
-                        reportId
-                    );
-                    report.setResolvedRuleKey(uniqueRuleKey);
-                    report.setStatus(ReportStatus.AI_RULE_ACTIVE);
-                    report.setAiLastError(null);
+                if (resolvedValidation != null && resolvedValidation.valid() && resolvedCandidate != null) {
+                    if (aiProperties.isAutoActivate()) {
+                        String uniqueRuleKey = ensureUniqueAiRuleKey(resolvedValidation.preview().ruleKey(), reportId);
+                        String bankName = resolvedCandidate.bankName() != null && !resolvedCandidate.bankName().isBlank()
+                            ? resolvedCandidate.bankName().trim().toUpperCase(Locale.ROOT)
+                            : "UNKNOWN";
+                        jdbcTemplate.update(
+                            INSERT_AI_RULE_SQL,
+                            uniqueRuleKey,
+                            bankName.length() > 60 ? bankName.substring(0, 60) : bankName,
+                            resolvedValidation.preview().tier().name(),
+                            resolvedValidation.preview().senderPattern(),
+                            resolvedValidation.preview().bodyPattern(),
+                            resolvedValidation.preview().directionDefault(),
+                            resolvedValidation.preview().instrumentType().name(),
+                            RuleValidationService.AI_RULE_DEFAULT_PRIORITY,
+                            report.getMaskedBody(),
+                            reportId
+                        );
+                        report.setResolvedRuleKey(uniqueRuleKey);
+                        report.setStatus(ReportStatus.AI_RULE_ACTIVE);
+                        report.setAiLastError(null);
+                    } else {
+                        report.setStatus(ReportStatus.NEEDS_ADMIN_REVIEW);
+                        report.setAiLastError(null);
+                    }
                 } else {
                     report.setStatus(ReportStatus.NEEDS_ADMIN_REVIEW);
-                    report.setAiLastError(null);
+                    report.setAiLastError(errorToPersist);
                 }
-            } else {
-                report.setStatus(ReportStatus.NEEDS_ADMIN_REVIEW);
-                report.setAiLastError(errorToPersist);
-            }
-            reportRepository.save(report);
-            log.info(
-                "Completed AI rule generation: reportId={}, status={}, resolvedRuleKey={}, aiAttempts={}, error={}",
-                reportId,
-                report.getStatus(),
-                report.getResolvedRuleKey(),
-                report.getAiAttempts(),
-                report.getAiLastError()
-            );
-        });
+                reportRepository.save(report);
+                log.info(
+                    "Completed AI rule generation: reportId={}, status={}, resolvedRuleKey={}, aiAttempts={}, error={}",
+                    reportId,
+                    report.getStatus(),
+                    report.getResolvedRuleKey(),
+                    report.getAiAttempts(),
+                    report.getAiLastError()
+                );
+            });
+        } catch (Exception ex) {
+            log.error("Failed persisting AI rule generation outcome for report {}: {}", reportId, ex.getMessage(), ex);
+            String errMsg = "Failed persisting AI rule: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
+            escalateToAdminReview(reportId, previewToPersist, errMsg.length() > 2000 ? errMsg.substring(0, 2000) : errMsg);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${app.ai.stuck-sweeper-delay-ms:300000}")
+    public void recoverStuckGeneratingReports() {
+        int recovered = jdbcTemplate.update(
+            """
+            UPDATE unparsed_sms_reports
+            SET status = 'NEEDS_ADMIN_REVIEW',
+                ai_last_error = COALESCE(NULLIF(ai_last_error, ''), 'Recovered from stale AI_GENERATING state')
+            WHERE status = 'AI_GENERATING'
+              AND last_reported_at < NOW() - INTERVAL '10 minutes'
+            """
+        );
+        if (recovered > 0) {
+            log.warn("Recovered {} report(s) stuck in AI_GENERATING state", recovered);
+        }
     }
 
     private ClaimedReportContext claimReportIfOpen(UUID reportId) {
-        UnparsedSmsReportEntity report = reportRepository.findById(reportId).orElse(null);
-        if (report == null || report.getStatus() != ReportStatus.OPEN) {
+        int claimedRows = jdbcTemplate.update(
+            """
+            UPDATE unparsed_sms_reports
+            SET status = 'AI_GENERATING',
+                ai_attempts = ai_attempts + 1
+            WHERE id = ? AND status = 'OPEN'
+            """,
+            reportId
+        );
+        if (claimedRows == 0) {
             return null;
         }
-        report.setStatus(ReportStatus.AI_GENERATING);
-        report.setAiAttempts(report.getAiAttempts() + 1);
-        reportRepository.save(report);
+        UnparsedSmsReportEntity report = reportRepository.findById(reportId).orElse(null);
+        if (report == null) {
+            return null;
+        }
 
         List<ParserRuleEntity> allActive = parserRuleRepository.findByIsActiveTrueOrderByPriorityAsc();
         List<ExistingRuleSummary> matchingExisting = findMatchingBankRules(report.getSenderHeader(), allActive);
@@ -253,7 +287,7 @@ public class AiRuleGenerationService {
     private void escalateToAdminReview(UUID reportId, AiCandidatePreview preview, String error) {
         transactionTemplate.executeWithoutResult(status -> {
             UnparsedSmsReportEntity report = reportRepository.findById(reportId).orElse(null);
-            if (report == null) return;
+            if (report == null || report.getStatus() != ReportStatus.AI_GENERATING) return;
             report.setStatus(ReportStatus.NEEDS_ADMIN_REVIEW);
             report.setAiCandidateJson(preview);
             report.setAiLastError(error);
@@ -273,10 +307,20 @@ public class AiRuleGenerationService {
         if (!parserRuleRepository.existsById(candidateKey)) {
             return candidateKey;
         }
-        String suffix = "_" + reportId.toString().replace("-", "").substring(0, 6);
-        int maxPrefix = 80 - suffix.length();
+        String baseSuffix = "_" + reportId.toString().replace("-", "").substring(0, 6);
+        for (int attempt = 0; attempt < 20; attempt++) {
+            String suffix = attempt == 0 ? baseSuffix : baseSuffix + "_" + (attempt + 1);
+            int maxPrefix = 80 - suffix.length();
+            String base = candidateKey.length() > maxPrefix ? candidateKey.substring(0, maxPrefix) : candidateKey;
+            String candidate = base + suffix;
+            if (!parserRuleRepository.existsById(candidate)) {
+                return candidate;
+            }
+        }
+        String randomSuffix = "_" + UUID.randomUUID().toString().replace("-", "").substring(0, 8);
+        int maxPrefix = 80 - randomSuffix.length();
         String base = candidateKey.length() > maxPrefix ? candidateKey.substring(0, maxPrefix) : candidateKey;
-        return base + suffix;
+        return base + randomSuffix;
     }
 
     private List<ExistingRuleSummary> findMatchingBankRules(String senderHeader, List<ParserRuleEntity> activeRules) {
