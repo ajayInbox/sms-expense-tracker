@@ -23,7 +23,7 @@ import com.tracker.mvp.data.local.entity.LocalUnparsedSmsEntity
         LocalExpenseEntity::class,
         LocalUnparsedSmsEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -39,6 +39,13 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE unparsed_sms ADD COLUMN remote_report_id TEXT")
                 db.execSQL("ALTER TABLE unparsed_sms ADD COLUMN reported_at_rules_version INTEGER")
                 db.execSQL("ALTER TABLE unparsed_sms ADD COLUMN verify_failed_at_rules_version INTEGER")
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE merchant_category_rules ADD COLUMN sync_state TEXT NOT NULL DEFAULT 'SYNCED'")
+                db.execSQL("ALTER TABLE parser_rules ADD COLUMN source_report_id TEXT")
             }
         }
     }

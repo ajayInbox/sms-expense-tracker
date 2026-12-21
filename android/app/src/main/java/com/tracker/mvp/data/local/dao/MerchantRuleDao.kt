@@ -9,11 +9,20 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface MerchantRuleDao {
-    @Query("SELECT * FROM merchant_category_rules ORDER BY priority ASC, keyword ASC")
+    @Query("SELECT * FROM merchant_category_rules WHERE sync_state != 'PENDING_DELETE' ORDER BY priority ASC, keyword ASC")
     fun observeAll(): Flow<List<LocalMerchantRuleEntity>>
 
-    @Query("SELECT * FROM merchant_category_rules ORDER BY priority ASC, keyword ASC")
+    @Query("SELECT * FROM merchant_category_rules WHERE sync_state != 'PENDING_DELETE' ORDER BY priority ASC, keyword ASC")
     suspend fun getAll(): List<LocalMerchantRuleEntity>
+
+    @Query("SELECT * FROM merchant_category_rules ORDER BY priority ASC, keyword ASC")
+    suspend fun getAllIncludingPending(): List<LocalMerchantRuleEntity>
+
+    @Query("SELECT * FROM merchant_category_rules WHERE sync_state = :syncState")
+    suspend fun getBySyncState(syncState: String): List<LocalMerchantRuleEntity>
+
+    @Query("DELETE FROM merchant_category_rules WHERE id = :id")
+    suspend fun deleteById(id: String)
 
     @Query("SELECT COUNT(*) FROM merchant_category_rules")
     suspend fun count(): Int

@@ -23,5 +23,7 @@ data class LocalParserRuleEntity(
     val priority: Int,
     val version: Long,
     @ColumnInfo(name = "is_active")
-    val isActive: Boolean
+    val isActive: Boolean,
+    @ColumnInfo(name = "source_report_id")
+    val sourceReportId: String? = null
 )

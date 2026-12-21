@@ -8,6 +8,7 @@ import com.tracker.mvp.data.local.dao.UnparsedSmsDao
 import com.tracker.mvp.data.local.entity.ExpenseSyncState
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
+import com.tracker.mvp.data.local.entity.MerchantRuleSyncState
 import com.tracker.mvp.data.local.entity.LocalUnparsedSmsEntity
 import com.tracker.mvp.data.local.entity.UnparsedSmsStatus
 import com.tracker.mvp.data.local.prefs.SyncPreferences
@@ -179,7 +180,8 @@ class ExpenseRepository @Inject constructor(
                         categoryId = categoryId,
                         priority = 10,
                         isUserOverride = true,
-                        updatedAtEpochMs = now
+                        updatedAtEpochMs = now,
+                        syncState = MerchantRuleSyncState.PENDING_UPSERT
                     )
                 )
             }

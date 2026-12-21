@@ -34,7 +34,11 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
         val lowConfidenceDrafts = expenseDao.getLowConfidenceDrafts()
         if (candidates.isEmpty() && lowConfidenceDrafts.isEmpty()) return 0
 
-        val rules = parserRuleDao.getActiveRules().map { it.toParserModel() }
+        val activeEntities = parserRuleDao.getActiveRules()
+        val rules = activeEntities.map { it.toParserModel() }
+        val rulesBySourceReportId = activeEntities
+            .filter { !it.sourceReportId.isNullOrBlank() }
+            .associateBy { it.sourceReportId!! }
         val merchantRules = merchantRuleDao.getAll()
         val prefs = syncPreferences.snapshot()
         val localRulesVersion = prefs.localRulesVersion
@@ -90,11 +94,13 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
                 is ParseResult.Unparsed -> {
                     val remoteReportId = item.remoteReportId
                     val reportedAtVersion = item.reportedAtRulesVersion
+                    val targetedRule = remoteReportId?.let { rulesBySourceReportId[it] }
                     if (
                         item.status == UnparsedSmsStatus.REPORTED &&
                         remoteReportId != null &&
                         reportedAtVersion != null &&
                         reportedAtVersion > 0L &&
+                        targetedRule != null &&
                         localRulesVersion > reportedAtVersion &&
                         (item.verifyFailedAtRulesVersion == null || item.verifyFailedAtRulesVersion < localRulesVersion)
                     ) {
@@ -102,7 +108,7 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
                             apiService.reportVerifyFailed(
                                 reportId = remoteReportId,
                                 request = VerifyFailedRequestDto(
-                                    ruleKey = result.failedRuleKey,
+                                    ruleKey = targetedRule.ruleKey,
                                     clientRulesVersion = localRulesVersion,
                                     failureReason = result.reason
                                 )
@@ -130,6 +136,13 @@ class ReprocessUnparsedWithNewRulesUseCase @Inject constructor(
                     includeCredits = includeCredits
                 )
                 if (result is ParseResult.Parsed) {
+                    val isConfidenceUpgrade = draft.parseConfidence == "LOW" ||
+                        (draft.parseConfidence == "MEDIUM" && result.confidence.name == "HIGH")
+                    val isMerchantUpgrade = draft.merchant.equals("Unknown Merchant", ignoreCase = true) &&
+                        !result.merchant.equals("Unknown Merchant", ignoreCase = true)
+                    if (!isConfidenceUpgrade && !isMerchantUpgrade) {
+                        continue
+                    }
                     val now = System.currentTimeMillis()
                     val resolvedCategoryId = if (draft.categoryId == "cat_other") {
                         IngestSmsBatchUseCase.resolveCategory(result.merchant, merchantRules)

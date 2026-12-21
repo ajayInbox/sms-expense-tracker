@@ -70,7 +70,8 @@ class RuleRepository @Inject constructor(
                     instrumentType = dto.instrumentType,
                     priority = dto.priority,
                     version = dto.version,
-                    isActive = dto.isActive
+                    isActive = dto.isActive,
+                    sourceReportId = dto.sourceReportId
                 )
             )
         }
