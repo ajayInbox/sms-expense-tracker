@@ -94,7 +94,10 @@ class TokenRefreshAuthenticatorTest {
         server.enqueue(MockResponse().setResponseCode(401))
 
         var expiredReceived = false
-        val job = launch(kotlinx.coroutines.CoroutineStart.UNDISPATCHED.let { kotlinx.coroutines.Dispatchers.Unconfined }) {
+        val job = launch(
+            context = kotlinx.coroutines.Dispatchers.Unconfined,
+            start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED
+        ) {
             tokenStorage.authExpiredEvents.first()
             expiredReceived = true
         }
