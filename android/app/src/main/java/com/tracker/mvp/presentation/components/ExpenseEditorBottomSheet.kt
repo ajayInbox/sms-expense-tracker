@@ -121,7 +121,8 @@ fun ExpenseEditorBottomSheet(
         ).distinct()
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -304,7 +305,7 @@ fun ExpenseEditorBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (merchantText.isNotBlank()) {
+            if (merchantText.isNotBlank() && !merchantText.trim().equals("unknown merchant", ignoreCase = true)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -369,7 +370,9 @@ fun ExpenseEditorBottomSheet(
     }
 
     if (showDatePicker) {
-        val dateState = rememberDatePickerState(initialSelectedDateMillis = occurredAtMs)
+        val localDate = Instant.ofEpochMilli(occurredAtMs).atZone(zone).toLocalDate()
+        val utcMidnightMs = localDate.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        val dateState = rememberDatePickerState(initialSelectedDateMillis = utcMidnightMs)
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {

@@ -8,11 +8,17 @@ object CurrencyFormatter {
 
     fun formatPaise(paise: Long, showDecimalsWhenZero: Boolean = true): String {
         val sign = if (paise < 0) "-" else ""
-        val absPaise = abs(paise)
-        val rupees = absPaise / 100L
-        val remPaise = (absPaise % 100L).toInt()
+        val (rupeesStr, remPaise) = if (paise == Long.MIN_VALUE) {
+            val bd = BigDecimal.valueOf(paise, 2).abs()
+            val intPart = bd.toBigInteger().toString()
+            val fracPart = bd.remainder(BigDecimal.ONE).movePointRight(2).toInt()
+            intPart to fracPart
+        } else {
+            val absPaise = abs(paise)
+            (absPaise / 100L).toString() to (absPaise % 100L).toInt()
+        }
 
-        val groupedRupees = formatIndianGrouping(rupees)
+        val groupedRupees = formatIndianGroupingString(rupeesStr)
         return if (!showDecimalsWhenZero && remPaise == 0) {
             "${sign}₹$groupedRupees"
         } else {
@@ -30,6 +36,7 @@ object CurrencyFormatter {
     fun parseInputToPaise(input: String): Long? {
         val cleaned = input.replace(",", "").trim()
         if (cleaned.isEmpty()) return null
+        if (!PLAIN_DECIMAL_REGEX.matches(cleaned)) return null
         return try {
             val bd = BigDecimal(cleaned)
             val paise = bd.multiply(BigDecimal(100))
@@ -41,8 +48,9 @@ object CurrencyFormatter {
         }
     }
 
-    private fun formatIndianGrouping(value: Long): String {
-        val digits = value.toString()
+    private val PLAIN_DECIMAL_REGEX = Regex("^\\d+(?:\\.\\d+)?$")
+
+    private fun formatIndianGroupingString(digits: String): String {
         if (digits.length <= 3) return digits
         val last3 = digits.takeLast(3)
         val rest = digits.dropLast(3)

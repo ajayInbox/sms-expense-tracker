@@ -257,7 +257,10 @@ fun ExpensesHomeScreen(
                                     val prev = uiState.previousMonthTotalPaise
                                     val curr = uiState.unfilteredMonthTotalPaise
                                     val (trendText, isLower) = when {
-                                        prev <= 0L -> "${uiState.recentExpenses.size} recent transactions" to true
+                                        prev <= 0L -> {
+                                            val totalCount = uiState.categoryBreakdown.sumOf { it.count }
+                                            "$totalCount transaction${if (totalCount == 1) "" else "s"} this month" to true
+                                        }
                                         curr <= prev -> {
                                             val pct = (((prev - curr).toDouble() / prev) * 100.0).roundToInt()
                                             "$pct% lower than $previousMonthName" to true
@@ -436,6 +439,7 @@ fun ExpensesHomeScreen(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
                                             .clickable {
+                                                viewModel.selectMonth(YearMonth.now())
                                                 viewModel.selectCategory(item.categoryId)
                                                 onSelectCategoryForExpenses(item.categoryId)
                                             }
@@ -651,7 +655,27 @@ private fun SpendSparkline(
     lineColor: Color,
     modifier: Modifier = Modifier
 ) {
-    val displayPoints = if (points.size >= 2) points else listOf(0.25f, 0.35f, 0.3f, 0.5f, 0.45f, 0.65f, 0.7f)
+    if (points.size < 2) {
+        Canvas(modifier = modifier) {
+            val y = size.height / 2f
+            drawLine(
+                color = lineColor.copy(alpha = 0.35f),
+                start = Offset(0f, y),
+                end = Offset(size.width, y),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            if (points.size == 1) {
+                drawCircle(
+                    color = lineColor,
+                    radius = 3.dp.toPx(),
+                    center = Offset(size.width, y)
+                )
+            }
+        }
+        return
+    }
+    val displayPoints = points
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -698,8 +722,8 @@ private fun formatSyncAgeLabel(
     if (isSyncing) return "Syncing..."
     if (syncErrors > 0) return "$syncErrors sync error${if (syncErrors == 1) "" else "s"}"
     if (pendingOutbox > 0) return "$pendingOutbox pending"
-    if (lastSyncMs <= 0L) return "Synced"
-    val diffMs = abs(System.currentTimeMillis() - lastSyncMs)
+    if (lastSyncMs <= 0L) return "Not synced yet"
+    val diffMs = maxOf(0L, System.currentTimeMillis() - lastSyncMs)
     val mins = TimeUnit.MILLISECONDS.toMinutes(diffMs)
     return when {
         mins < 1 -> "Synced just now"

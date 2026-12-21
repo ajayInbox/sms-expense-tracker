@@ -18,6 +18,7 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -104,21 +105,28 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
     val resolvedStartDestination by shellViewModel.startDestination.collectAsStateWithLifecycle()
     var selectedMainTab by rememberSaveable { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    val startDest = resolvedStartDestination
+    LaunchedEffect(startDest) {
+        if (startDest == null) return@LaunchedEffect
         shellViewModel.authRepository.authExpiredEvents.collect {
+            selectedMainTab = 0
             navController.navigate(Routes.SIGN_IN) {
                 popUpTo(0) { inclusive = true }
             }
         }
     }
 
-    val startDest = resolvedStartDestination
     if (startDest == null) {
-        Box(
+        Surface(
             modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
+            color = MaterialTheme.colorScheme.background
         ) {
-            CircularProgressIndicator()
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator()
+            }
         }
         return
     }
@@ -213,10 +221,10 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
                                         badge = {
                                             if (reviewBadge > 0) {
                                                 Badge(
-                                                    containerColor = Color(0xFFBA1A1A),
-                                                    contentColor = Color.White
+                                                    containerColor = MaterialTheme.colorScheme.error,
+                                                    contentColor = MaterialTheme.colorScheme.onError
                                                 ) {
-                                                    Text("$reviewBadge")
+                                                    Text(if (reviewBadge > 99) "99+" else "$reviewBadge")
                                                 }
                                             }
                                         }
@@ -266,6 +274,7 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
                             onOpenCategories = { navController.navigate(Routes.CATEGORIES) },
                             onOpenMerchantRules = { navController.navigate(Routes.MERCHANT_RULES) },
                             onLoggedOut = {
+                                selectedMainTab = 0
                                 navController.navigate(Routes.SIGN_IN) {
                                     popUpTo(0) { inclusive = true }
                                 }

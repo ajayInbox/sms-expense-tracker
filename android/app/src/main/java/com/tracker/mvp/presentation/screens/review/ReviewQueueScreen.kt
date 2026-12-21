@@ -1100,7 +1100,7 @@ private fun UnparsedList(
 }
 
 private fun formatRelativeTime(epochMs: Long): String {
-    val diffMs = abs(System.currentTimeMillis() - epochMs)
+    val diffMs = maxOf(0L, System.currentTimeMillis() - epochMs)
     val mins = TimeUnit.MILLISECONDS.toMinutes(diffMs)
     return when {
         mins < 1 -> "Just now"
@@ -1117,12 +1117,15 @@ private fun formatRelativeTime(epochMs: Long): String {
 
 private fun formatLastSync(epochMs: Long): String {
     if (epochMs <= 0L) return "Not synced yet"
-    val diffMs = abs(System.currentTimeMillis() - epochMs)
+    val diffMs = maxOf(0L, System.currentTimeMillis() - epochMs)
     val mins = TimeUnit.MILLISECONDS.toMinutes(diffMs)
     return when {
         mins < 1 -> "Last synced just now"
         mins < 60 -> "Last synced ${mins}m ago"
-        else -> "Last synced ${TimeUnit.MILLISECONDS.toHours(diffMs)}h ago"
+        else -> {
+            val hrs = TimeUnit.MILLISECONDS.toHours(diffMs)
+            if (hrs < 24) "Last synced ${hrs}h ago" else "Last synced ${TimeUnit.MILLISECONDS.toDays(diffMs)}d ago"
+        }
     }
 }
 
