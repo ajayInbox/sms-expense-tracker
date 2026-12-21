@@ -58,6 +58,19 @@ public class RuleService {
         ON CONFLICT (template_hash) DO UPDATE SET
             occurrence_count = unparsed_sms_reports.occurrence_count + 1,
             client_rules_version = GREATEST(unparsed_sms_reports.client_rules_version, EXCLUDED.client_rules_version),
+            status = CASE
+                WHEN unparsed_sms_reports.status IN ('RULE_CREATED', 'IGNORED_NOISE')
+                     AND (
+                         unparsed_sms_reports.resolved_rule_key IS NULL
+                         OR EXISTS (
+                             SELECT 1 FROM parser_rules pr
+                             WHERE pr.rule_key = unparsed_sms_reports.resolved_rule_key
+                               AND (pr.is_active = FALSE OR EXCLUDED.client_rules_version > pr.version)
+                         )
+                     )
+                THEN 'NEEDS_ADMIN_REVIEW'
+                ELSE unparsed_sms_reports.status
+            END,
             last_reported_at = NOW()
         RETURNING id, status, occurrence_count, ai_attempts
         """;
@@ -350,6 +363,8 @@ public class RuleService {
             isActive
         );
 
+        // Serialize rule version sequence assignment across concurrent writers so commits stay monotonic
+        jdbcTemplate.execute("SELECT pg_advisory_xact_lock(7348291042)");
         Long assignedVersion = jdbcTemplate.queryForObject(
             UPSERT_RULE_SQL,
             Long.class,

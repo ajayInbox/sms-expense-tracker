@@ -48,13 +48,14 @@ public class ExpenseController {
         @RequestParam(required = false) UUID afterId,
         @RequestParam(required = false) String cursor,
         @RequestParam(required = false) String month,
+        @RequestParam(required = false) String tz,
         @RequestParam(required = false) ExpenseStatus status,
         @RequestParam(required = false) String categoryId,
         @RequestParam(required = false) Boolean includeDeleted,
         @RequestParam(defaultValue = "0") int page,
         @RequestParam(defaultValue = "100") int size
     ) {
-        return expenseService.listExpenses(user, updatedSince, afterId, cursor, month, status, categoryId, includeDeleted, page, size);
+        return expenseService.listExpenses(user, updatedSince, afterId, cursor, month, tz, status, categoryId, includeDeleted, page, size);
     }
 
     @PatchMapping("/{id}")

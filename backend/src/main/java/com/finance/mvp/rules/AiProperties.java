@@ -8,7 +8,7 @@ public class AiProperties {
     private boolean enabled = false;
     private boolean autoActivate = false;
     private String provider = "gemini";
-    private String model = "gemini-2.5-flash";
+    private String model = "gemini-3.5-flash-lite";
     private String apiKey = "";
     private String baseUrl = "";
     private int maxDailyCalls = 100;

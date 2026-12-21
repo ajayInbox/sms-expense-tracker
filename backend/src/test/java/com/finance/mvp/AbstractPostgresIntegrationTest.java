@@ -35,7 +35,8 @@ public abstract class AbstractPostgresIntegrationTest {
             "'axis_upi_debit_v1','generic_upi_vpa_debit_v1','hdfc_credit_card_spent_v1'," +
             "'hdfc_account_debit_v1','icici_credit_card_spent_v1','icici_account_debit_v1'," +
             "'sbi_credit_card_spent_v1','sbi_account_debit_v1','axis_credit_card_spent_v1'," +
-            "'axis_account_debit_v1','generic_card_spent_v1','generic_debit_fallback_v1')"
+            "'axis_account_debit_v1','generic_card_spent_v1','generic_debit_fallback_v1'," +
+            "'generic_bank_credit_v1','generic_credit_fallback_v1')"
         );
         cleanupJdbcTemplate.execute("DELETE FROM unparsed_sms_reports");
         cleanupJdbcTemplate.execute("DELETE FROM ai_report_usage");

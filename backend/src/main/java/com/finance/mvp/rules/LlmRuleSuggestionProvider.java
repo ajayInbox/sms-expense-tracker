@@ -46,7 +46,7 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
         - Include (?P<last4>\\d{4}) when an account/card tail is present.
         - tier MUST be "UPI" or "BANK_TEMPLATE" (never "GENERIC").
         - senderPattern MUST be specific to the sender/bank (e.g. "(?i).*KOTAK.*"), never ".*" or ".+".
-        - directionDefault MUST be "DEBIT".
+        - directionDefault MUST be "DEBIT" or "CREDIT" matching the SMS content.
         - priority should be 40.
 
         Return ONLY a single JSON object with keys:
@@ -56,7 +56,7 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
           "tier": "UPI" | "BANK_TEMPLATE",
           "senderPattern": "(?i).*KOTAK.*",
           "bodyPattern": "...",
-          "directionDefault": "DEBIT",
+          "directionDefault": "DEBIT" | "CREDIT",
           "instrumentType": "BANK_ACCOUNT" | "CREDIT_CARD" | "UPI" | "WALLET",
           "priority": 40,
           "rationale": "short explanation"
