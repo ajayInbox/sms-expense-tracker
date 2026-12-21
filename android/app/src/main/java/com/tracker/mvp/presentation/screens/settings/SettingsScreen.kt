@@ -66,6 +66,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,7 +83,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tracker.mvp.BuildConfig
 import com.tracker.mvp.presentation.theme.AppColors
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import android.content.ActivityNotFoundException
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
@@ -115,10 +120,12 @@ fun SettingsScreen(
     var showThemeDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
 
-    var exportMode by remember { mutableStateOf(CsvExportMode.MONTH) }
-    var exportMonth by remember { mutableStateOf(YearMonth.now()) }
-    var exportRangeStart by remember { mutableStateOf(YearMonth.now().atDay(1)) }
-    var exportRangeEnd by remember { mutableStateOf(LocalDate.now()) }
+    val yearMonthSaver = remember { Saver<YearMonth, String>(save = { it.toString() }, restore = { YearMonth.parse(it) }) }
+    val localDateSaver = remember { Saver<LocalDate, String>(save = { it.toString() }, restore = { LocalDate.parse(it) }) }
+    var exportMode by rememberSaveable { mutableStateOf(CsvExportMode.MONTH) }
+    var exportMonth by rememberSaveable(stateSaver = yearMonthSaver) { mutableStateOf(YearMonth.now()) }
+    var exportRangeStart by rememberSaveable(stateSaver = localDateSaver) { mutableStateOf(YearMonth.now().atDay(1)) }
+    var exportRangeEnd by rememberSaveable(stateSaver = localDateSaver) { mutableStateOf(LocalDate.now()) }
     var pickingStartDate by remember { mutableStateOf<Boolean?>(null) }
 
     val exportCsvLauncher = rememberLauncherForActivityResult(
@@ -126,14 +133,25 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val csv = when (exportMode) {
-                    CsvExportMode.MONTH -> viewModel.buildCsvForMonth(exportMonth)
-                    CsvExportMode.RANGE -> viewModel.buildCsvForRange(exportRangeStart, exportRangeEnd)
+                val result = runCatching {
+                    val csv = when (exportMode) {
+                        CsvExportMode.MONTH -> viewModel.buildCsvForMonth(exportMonth)
+                        CsvExportMode.RANGE -> viewModel.buildCsvForRange(exportRangeStart, exportRangeEnd)
+                    }
+                    withContext(Dispatchers.IO) {
+                        val stream = context.contentResolver.openOutputStream(uri)
+                            ?: error("Could not open destination file for writing")
+                        stream.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                        }
+                    }
                 }
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(csv.toByteArray())
+                if (result.isSuccess) {
+                    snackbarHostState.showSnackbar("Exported CSV")
+                } else {
+                    val reason = result.exceptionOrNull()?.localizedMessage ?: "Unknown error"
+                    snackbarHostState.showSnackbar("CSV export failed: $reason")
                 }
-                snackbarHostState.showSnackbar("Exported CSV")
             }
         }
     }
@@ -787,7 +805,13 @@ fun SettingsScreen(
                         CsvExportMode.MONTH -> "expenses_${exportMonth}.csv"
                         CsvExportMode.RANGE -> "expenses_${exportRangeStart}_to_${exportRangeEnd}.csv"
                     }
-                    exportCsvLauncher.launch(filename)
+                    try {
+                        exportCsvLauncher.launch(filename)
+                    } catch (_: ActivityNotFoundException) {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("No file picker app available to save CSV")
+                        }
+                    }
                 }) {
                     Text("Export CSV")
                 }
