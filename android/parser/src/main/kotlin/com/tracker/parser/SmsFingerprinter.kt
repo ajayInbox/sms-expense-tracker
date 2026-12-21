@@ -15,6 +15,15 @@ object SmsFingerprinter {
         return sha256("$normSender|$normBody|$minuteBucket")
     }
 
+    fun adjacentFingerprints(sender: String, body: String, timestampMs: Long): List<String> {
+        val normSender = sender.trim().uppercase(Locale.ROOT).replace(NON_ALNUM, "")
+        val normBody = body.trim().replace(MULTI_SPACE, " ")
+        val minuteBucket = timestampMs / 60_000L
+        return listOf(minuteBucket - 1L, minuteBucket, minuteBucket + 1L)
+            .filter { it >= 0L }
+            .map { sha256("$normSender|$normBody|$it") }
+    }
+
     private fun sha256(input: String): String {
         val bytes = MessageDigest.getInstance("SHA-256")
             .digest(input.toByteArray(StandardCharsets.UTF_8))

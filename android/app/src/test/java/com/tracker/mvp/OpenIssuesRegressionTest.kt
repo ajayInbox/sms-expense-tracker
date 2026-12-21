@@ -290,7 +290,7 @@ class OpenIssuesRegressionTest {
             )
         )
 
-        val homeVm = ExpensesHomeViewModel(expenseRepository, categoryRepository, syncPreferences, workScheduler)
+        val homeVm = ExpensesHomeViewModel(expenseRepository, categoryRepository, syncPreferences, workScheduler, context)
         val collectJob = launch { homeVm.uiState.collect {} }
         awaitCondition { homeVm.uiState.value.unfilteredMonthTotalPaise == 40_000L }
 
@@ -438,7 +438,7 @@ class OpenIssuesRegressionTest {
             )
         )
 
-        val homeVm = ExpensesHomeViewModel(expenseRepository, categoryRepository, syncPreferences, workScheduler)
+        val homeVm = ExpensesHomeViewModel(expenseRepository, categoryRepository, syncPreferences, workScheduler, context)
         val collectJob = launch { homeVm.uiState.collect {} }
         awaitCondition { homeVm.uiState.value.availableMonths.size >= 19 }
         assertThat(homeVm.uiState.value.availableMonths).contains(YearMonth.from(oldDate))

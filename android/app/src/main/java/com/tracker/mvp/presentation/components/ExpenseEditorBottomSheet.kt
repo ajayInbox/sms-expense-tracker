@@ -350,6 +350,14 @@ fun ExpenseEditorBottomSheet(
                             validationError = "Merchant name is required"
                             return@Button
                         }
+                        if (merchant.length > 160) {
+                            validationError = "Merchant name must be 160 characters or fewer"
+                            return@Button
+                        }
+                        if (instrumentText.trim().length > 80) {
+                            validationError = "Payment instrument must be 80 characters or fewer"
+                            return@Button
+                        }
                         onSave(
                             paise,
                             merchant,
