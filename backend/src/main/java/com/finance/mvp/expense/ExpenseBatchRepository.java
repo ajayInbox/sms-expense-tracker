@@ -16,7 +16,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Repository
 public class ExpenseBatchRepository {
@@ -51,9 +53,12 @@ public class ExpenseBatchRepository {
         List<UUID> duplicateIds = new ArrayList<>();
         List<BatchItemError> errors = new ArrayList<>();
         Map<UUID, UUID> duplicateServerIds = new LinkedHashMap<>();
+        Set<String> accessibleCategoryIds = categoryRepository.findAllAvailableForUser(userId).stream()
+            .map(c -> c.getId())
+            .collect(Collectors.toSet());
 
         for (ExpenseBatchItemRequest item : items) {
-            if (!categoryRepository.isAccessibleToUser(item.categoryId(), userId)) {
+            if (!accessibleCategoryIds.contains(item.categoryId())) {
                 errors.add(new BatchItemError(item.id(), "INVALID_CATEGORY", "Category not found: " + item.categoryId()));
                 continue;
             }
