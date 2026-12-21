@@ -24,7 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.DateTimeException;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.List;
@@ -67,7 +69,7 @@ public class ExpenseService {
         int page,
         int size
     ) {
-        return listExpenses(user, updatedSince, null, null, month, status, categoryId, includeDeleted, page, size);
+        return listExpenses(user, updatedSince, null, null, month, null, status, categoryId, includeDeleted, page, size);
     }
 
     @Transactional(readOnly = true)
@@ -77,6 +79,23 @@ public class ExpenseService {
         UUID afterId,
         String cursor,
         String month,
+        ExpenseStatus status,
+        String categoryId,
+        Boolean includeDeleted,
+        int page,
+        int size
+    ) {
+        return listExpenses(user, updatedSince, afterId, cursor, month, null, status, categoryId, includeDeleted, page, size);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ExpenseDto> listExpenses(
+        AuthenticatedUser user,
+        Instant updatedSince,
+        UUID afterId,
+        String cursor,
+        String month,
+        String tz,
         ExpenseStatus status,
         String categoryId,
         Boolean includeDeleted,
@@ -121,8 +140,9 @@ public class ExpenseService {
             }
             if (month != null && !month.isBlank()) {
                 YearMonth ym = parseYearMonth(month);
-                Instant start = ym.atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
-                Instant end = ym.plusMonths(1).atDay(1).atStartOfDay(ZoneOffset.UTC).toInstant();
+                ZoneId zoneId = parseZoneId(tz);
+                Instant start = ym.atDay(1).atStartOfDay(zoneId).toInstant();
+                Instant end = ym.plusMonths(1).atDay(1).atStartOfDay(zoneId).toInstant();
                 predicates.add(cb.greaterThanOrEqualTo(root.get("occurredAt"), start));
                 predicates.add(cb.lessThan(root.get("occurredAt"), end));
             }
@@ -226,6 +246,17 @@ public class ExpenseService {
         if (!entity.isDeleted()) {
             entity.setDeleted(true);
             expenseRepository.save(entity);
+        }
+    }
+
+    private ZoneId parseZoneId(String tz) {
+        if (tz == null || tz.isBlank()) {
+            return ZoneOffset.UTC;
+        }
+        try {
+            return ZoneId.of(tz.trim());
+        } catch (DateTimeException ex) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_TIMEZONE", "Invalid timezone: " + tz);
         }
     }
 

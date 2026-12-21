@@ -175,6 +175,7 @@ public class AiRuleGenerationService {
                         String bankName = resolvedCandidate.bankName() != null && !resolvedCandidate.bankName().isBlank()
                             ? resolvedCandidate.bankName().trim().toUpperCase(Locale.ROOT)
                             : "UNKNOWN";
+                        jdbcTemplate.execute("SELECT pg_advisory_xact_lock(7348291042)");
                         jdbcTemplate.update(
                             INSERT_AI_RULE_SQL,
                             uniqueRuleKey,

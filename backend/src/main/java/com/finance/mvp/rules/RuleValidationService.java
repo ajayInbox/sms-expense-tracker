@@ -38,6 +38,8 @@ public class RuleValidationService {
 
     private static final java.util.regex.Pattern MASKED_AMOUNT_REGEX =
         java.util.regex.Pattern.compile("(?<![0-9,])(?:8+(?:,8+)+(?:\\.[80]{1,2})?|8{2,}(?:\\.[80]{1,2})?|8\\.[80]{1,2})(?![0-9])");
+    private static final java.util.regex.Pattern SINGLE_DIGIT_MASKED_AMOUNT_REGEX =
+        java.util.regex.Pattern.compile("(?i)((?:rs\\.?|inr|₹)[\\s:-]*)8(?![0-9.,])");
     private static final java.util.regex.Pattern MASKED_LAST4_REGEX =
         java.util.regex.Pattern.compile("(?i)\\b((?:x{1,4}|\\*{1,4}|ending(?:\\s+with)?\\s+|card(?:\\s+no\\.?)?\\s+|a/c(?:\\s+no\\.?)?\\s+|ac(?:\\s+no\\.?)?\\s+|acct(?:\\s+no\\.?)?\\s+)?)0000\\b");
     private static final java.util.regex.Pattern MASKED_REF_REGEX =
@@ -308,6 +310,7 @@ public class RuleValidationService {
         for (VariantTokens tokens : tokenSets) {
             String variant = maskedBody;
             variant = MASKED_AMOUNT_REGEX.matcher(variant).replaceAll(java.util.regex.Matcher.quoteReplacement(tokens.amount()));
+            variant = SINGLE_DIGIT_MASKED_AMOUNT_REGEX.matcher(variant).replaceAll("$1" + java.util.regex.Matcher.quoteReplacement(tokens.amount()));
             variant = MASKED_LAST4_REGEX.matcher(variant).replaceAll("$1" + tokens.last4());
             variant = MASKED_REF_REGEX.matcher(variant).replaceAll(tokens.ref());
             variant = variant.replace("merchant@upi", tokens.vpa());
@@ -418,6 +421,7 @@ public class RuleValidationService {
                     rule.getRuleKey(),
                     rule.getTier(),
                     rule.getPriority(),
+                    rule.getDirectionDefault(),
                     Pattern.compile(rule.getSenderPattern()),
                     Pattern.compile(rule.getBodyPattern())
                 ));
@@ -425,7 +429,7 @@ public class RuleValidationService {
                 // Skip invalid existing rows if any
             }
         }
-        simRules.add(new CompiledSimRule(candidateKey, candidateTier, AI_RULE_DEFAULT_PRIORITY, candidateSender, candidateBody));
+        simRules.add(new CompiledSimRule(candidateKey, candidateTier, AI_RULE_DEFAULT_PRIORITY, "DEBIT", candidateSender, candidateBody));
         simRules.sort(Comparator.comparingInt((CompiledSimRule r) -> tierOrder(r.tier())).thenComparingInt(CompiledSimRule::priority));
 
         List<String> regressions = new ArrayList<>();
@@ -443,6 +447,17 @@ public class RuleValidationService {
             if (!outcome.merchant().toLowerCase(Locale.ROOT).contains(sample.expectedMerchantContains().toLowerCase(Locale.ROOT))) {
                 regressions.add("Merchant mismatch on " + sample.sender() + " via " + outcome.ruleKey()
                     + ": expected '" + sample.expectedMerchantContains() + "' got '" + outcome.merchant() + "'");
+                continue;
+            }
+            if (sample.expectedLast4() != null && !sample.expectedLast4().isBlank()
+                && !sample.expectedLast4().equals(outcome.last4())) {
+                regressions.add("Last4 mismatch on " + sample.sender() + " via " + outcome.ruleKey()
+                    + ": expected '" + sample.expectedLast4() + "' got '" + outcome.last4() + "'");
+                continue;
+            }
+            if (!"DEBIT".equalsIgnoreCase(outcome.direction())) {
+                regressions.add("Direction mismatch on " + sample.sender() + " via " + outcome.ruleKey()
+                    + ": expected DEBIT got " + outcome.direction());
             }
         }
         return regressions;
@@ -462,7 +477,8 @@ public class RuleValidationService {
                 continue;
             }
             String merchant = normalizeMerchant(safeGroup(matcher, "merchant"));
-            return new SimParseOutcome(rule.ruleKey(), paise, merchant);
+            String last4 = safeGroup(matcher, "last4");
+            return new SimParseOutcome(rule.ruleKey(), paise, merchant, last4, rule.directionDefault());
         }
         return null;
     }
@@ -662,11 +678,12 @@ public class RuleValidationService {
         String ruleKey,
         RuleTier tier,
         int priority,
+        String directionDefault,
         Pattern senderPattern,
         Pattern bodyPattern
     ) {
     }
 
-    private record SimParseOutcome(String ruleKey, long amountPaise, String merchant) {
+    private record SimParseOutcome(String ruleKey, long amountPaise, String merchant, String last4, String direction) {
     }
 }

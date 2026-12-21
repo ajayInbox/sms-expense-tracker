@@ -28,7 +28,7 @@ public class ExpenseBatchRepository {
             id, user_id, sms_fingerprint, status, source, amount_paise, currency,
             direction, merchant, payment_instrument, account_last4, category_id,
             occurred_at, parser_rule_key, parse_confidence, notes, deleted, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, NOW(), NOW())
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, clock_timestamp(), clock_timestamp())
         ON CONFLICT DO NOTHING
         """;
 
