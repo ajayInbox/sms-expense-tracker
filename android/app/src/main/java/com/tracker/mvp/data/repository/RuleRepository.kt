@@ -36,7 +36,9 @@ class RuleRepository @Inject constructor(
         val sinceVersion = syncPreferences.snapshot().localRulesVersion
         val response = apiService.getRules(sinceVersion)
 
-        val validEntities = response.rules.mapNotNull { dto ->
+        val validEntities = mutableListOf<LocalParserRuleEntity>()
+        var minSkippedVersion: Long? = null
+        for (dto in response.rules) {
             val model = runCatching {
                 ParserRule(
                     ruleKey = dto.ruleKey,
@@ -50,21 +52,26 @@ class RuleRepository @Inject constructor(
                     version = dto.version,
                     isActive = dto.isActive
                 )
-            }.getOrNull() ?: return@mapNotNull null
+            }.getOrNull()
 
-            if (!SmsParserEngine.isValidRe2Rule(model)) return@mapNotNull null
+            if (model == null || !SmsParserEngine.isValidRe2Rule(model)) {
+                minSkippedVersion = minSkippedVersion?.let { minOf(it, dto.version) } ?: dto.version
+                continue
+            }
 
-            LocalParserRuleEntity(
-                ruleKey = dto.ruleKey,
-                bankName = dto.bankName,
-                tier = dto.tier,
-                senderPattern = dto.senderPattern,
-                bodyPattern = dto.bodyPattern,
-                directionDefault = dto.directionDefault,
-                instrumentType = dto.instrumentType,
-                priority = dto.priority,
-                version = dto.version,
-                isActive = dto.isActive
+            validEntities.add(
+                LocalParserRuleEntity(
+                    ruleKey = dto.ruleKey,
+                    bankName = dto.bankName,
+                    tier = dto.tier,
+                    senderPattern = dto.senderPattern,
+                    bodyPattern = dto.bodyPattern,
+                    directionDefault = dto.directionDefault,
+                    instrumentType = dto.instrumentType,
+                    priority = dto.priority,
+                    version = dto.version,
+                    isActive = dto.isActive
+                )
             )
         }
 
@@ -72,7 +79,11 @@ class RuleRepository @Inject constructor(
             parserRuleDao.upsertAll(validEntities)
         }
 
-        val effectiveVersion = maxOf(sinceVersion, response.latestVersion)
+        val effectiveVersion = if (minSkippedVersion != null) {
+            maxOf(sinceVersion, minSkippedVersion - 1L)
+        } else {
+            maxOf(sinceVersion, response.latestVersion)
+        }
         syncPreferences.setLocalRulesVersion(effectiveVersion)
 
         val resolvedCount = if (validEntities.isNotEmpty() || effectiveVersion > sinceVersion) {

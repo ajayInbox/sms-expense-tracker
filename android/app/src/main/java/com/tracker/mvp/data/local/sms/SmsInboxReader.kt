@@ -14,8 +14,9 @@ class SmsInboxReader @Inject constructor(
     suspend fun readChunks(
         sinceMillis: Long,
         chunkSize: Int = 200,
+        shouldContinue: () -> Boolean = { true },
         onChunk: suspend (List<RawSms>) -> Unit
-    ) {
+    ): Boolean {
         val projection = arrayOf(
             Telephony.Sms.ADDRESS,
             Telephony.Sms.BODY,
@@ -26,32 +27,48 @@ class SmsInboxReader @Inject constructor(
         val sortOrder = "${Telephony.Sms.DATE} ASC"
 
         val buffer = ArrayList<RawSms>(chunkSize)
-        context.contentResolver.query(
+        val cursor = context.contentResolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
             projection,
             selection,
             selectionArgs,
             sortOrder
-        )?.use { cursor ->
-            val addrIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
-            val bodyIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.BODY)
-            val dateIdx = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE)
+        ) ?: return false
 
-            while (cursor.moveToNext()) {
-                val sender = cursor.getString(addrIdx).orEmpty()
-                val body = cursor.getString(bodyIdx).orEmpty()
-                val dateMs = cursor.getLong(dateIdx)
+        var completed = true
+        cursor.use { c ->
+            val addrIdx = c.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+            val bodyIdx = c.getColumnIndexOrThrow(Telephony.Sms.BODY)
+            val dateIdx = c.getColumnIndexOrThrow(Telephony.Sms.DATE)
+
+            while (c.moveToNext()) {
+                if (!shouldContinue()) {
+                    completed = false
+                    break
+                }
+                val sender = c.getString(addrIdx).orEmpty()
+                val body = c.getString(bodyIdx).orEmpty()
+                val dateMs = c.getLong(dateIdx)
                 if (sender.isNotBlank() && body.isNotBlank()) {
                     buffer.add(RawSms(sender = sender, body = body, receivedAtMillis = dateMs))
                 }
                 if (buffer.size >= chunkSize) {
                     onChunk(buffer.toList())
                     buffer.clear()
+                    if (!shouldContinue()) {
+                        completed = false
+                        break
+                    }
                 }
             }
         }
-        if (buffer.isNotEmpty()) {
-            onChunk(buffer.toList())
+        if (completed && buffer.isNotEmpty()) {
+            if (!shouldContinue()) {
+                completed = false
+            } else {
+                onChunk(buffer.toList())
+            }
         }
+        return completed
     }
 }

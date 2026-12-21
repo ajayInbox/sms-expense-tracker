@@ -1,5 +1,7 @@
 package com.tracker.mvp.data.repository
 
+import androidx.room.withTransaction
+import com.tracker.mvp.data.local.AppDatabase
 import com.tracker.mvp.data.local.dao.ExpenseDao
 import com.tracker.mvp.data.local.dao.MerchantRuleDao
 import com.tracker.mvp.data.local.dao.UnparsedSmsDao
@@ -9,6 +11,7 @@ import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
 import com.tracker.mvp.data.local.entity.LocalUnparsedSmsEntity
 import com.tracker.mvp.data.local.entity.UnparsedSmsStatus
 import com.tracker.mvp.data.local.prefs.SyncPreferences
+import com.tracker.mvp.data.local.prefs.TokenStorage
 import com.tracker.mvp.data.remote.ApiService
 import com.tracker.mvp.data.remote.dto.ExpenseBatchItemDto
 import com.tracker.mvp.data.remote.dto.ExpenseBatchRequestDto
@@ -34,7 +37,9 @@ class ExpenseRepository @Inject constructor(
     private val unparsedSmsDao: UnparsedSmsDao,
     private val merchantRuleDao: MerchantRuleDao,
     private val categoryRepository: CategoryRepository,
-    private val syncPreferences: SyncPreferences
+    private val syncPreferences: SyncPreferences,
+    private val database: AppDatabase,
+    private val tokenStorage: TokenStorage
 ) {
     fun observeConfirmedForMonth(month: YearMonth, zoneId: ZoneId = ZoneId.systemDefault()): Flow<List<LocalExpenseEntity>> {
         val startMs = month.atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
@@ -166,6 +171,7 @@ class ExpenseRepository @Inject constructor(
         if (rememberMerchantCategory) {
             val keyword = entity.merchant.trim().lowercase(Locale.ROOT)
             if (keyword.isNotEmpty() && keyword != "unknown merchant") {
+                merchantRuleDao.deleteUserOverrideByKeyword(keyword)
                 merchantRuleDao.upsert(
                     LocalMerchantRuleEntity(
                         id = "user_$keyword",
@@ -272,18 +278,26 @@ class ExpenseRepository @Inject constructor(
         }
     }
 
-    suspend fun syncOutboxAndPull() {
+    suspend fun syncOutboxAndPull(expectedUserId: String? = null) {
+        fun isSessionValid(): Boolean =
+            expectedUserId == null || tokenStorage.getSession()?.userId == expectedUserId
+
+        if (!isSessionValid()) return
+
         // 1. Push PENDING_CREATE in batches of 100 (rawSmsBody is NEVER included)
         var createAfterMs = -1L
         var createAfterId = ""
         while (true) {
+            if (!isSessionValid()) return
             val creates = expenseDao.getBySyncStateAfter(ExpenseSyncState.PENDING_CREATE, createAfterMs, createAfterId, 100)
             if (creates.isEmpty()) break
             createAfterMs = creates.last().updatedAtEpochMs
             createAfterId = creates.last().id
+            val createSnapshots = creates.associateBy { it.id }
 
             val batchItems = creates.map { e -> e.toBatchItemDto() }
             val resp = apiService.ingestExpenseBatch(ExpenseBatchRequestDto(batchItems))
+            if (!isSessionValid()) return
             val directSyncedIds = mutableListOf<String>()
             directSyncedIds.addAll(resp.createdIds)
             for (dupId in resp.duplicateIds) {
@@ -294,8 +308,13 @@ class ExpenseRepository @Inject constructor(
                     directSyncedIds.add(dupId)
                 }
             }
-            if (directSyncedIds.isNotEmpty()) {
-                expenseDao.markSynced(directSyncedIds)
+            for (syncedId in directSyncedIds) {
+                val snap = createSnapshots[syncedId]
+                if (snap != null) {
+                    expenseDao.markSyncedIfUnchanged(syncedId, snap.updatedAtEpochMs, snap.syncState)
+                } else {
+                    expenseDao.markSynced(listOf(syncedId))
+                }
             }
             if (resp.errors.isNotEmpty()) {
                 for (err in resp.errors) {
@@ -311,12 +330,14 @@ class ExpenseRepository @Inject constructor(
         var updateAfterMs = -1L
         var updateAfterId = ""
         while (true) {
+            if (!isSessionValid()) return
             val updates = expenseDao.getBySyncStateAfter(ExpenseSyncState.PENDING_UPDATE, updateAfterMs, updateAfterId, 100)
             if (updates.isEmpty()) break
             updateAfterMs = updates.last().updatedAtEpochMs
             updateAfterId = updates.last().id
 
             for (item in updates) {
+                if (!isSessionValid()) return
                 try {
                     apiService.patchExpense(
                         item.id,
@@ -334,7 +355,7 @@ class ExpenseRepository @Inject constructor(
                             deleted = item.deleted
                         )
                     )
-                    expenseDao.markSynced(listOf(item.id))
+                    expenseDao.markSyncedIfUnchanged(item.id, item.updatedAtEpochMs, item.syncState)
                 } catch (e: HttpException) {
                     if (e.code() == 404 && !item.deleted) {
                         val createResp = apiService.ingestExpenseBatch(ExpenseBatchRequestDto(listOf(item.toBatchItemDto())))
@@ -343,7 +364,7 @@ class ExpenseRepository @Inject constructor(
                             if (dupServerId != null && dupServerId != item.id) {
                                 reconcileClientDuplicate(item.id, dupServerId)
                             } else {
-                                expenseDao.markSynced(listOf(item.id))
+                                expenseDao.markSyncedIfUnchanged(item.id, item.updatedAtEpochMs, item.syncState)
                             }
                         } else if (createResp.errors.isNotEmpty()) {
                             val err = createResp.errors.first()
@@ -363,16 +384,18 @@ class ExpenseRepository @Inject constructor(
         var deleteAfterMs = -1L
         var deleteAfterId = ""
         while (true) {
+            if (!isSessionValid()) return
             val deletes = expenseDao.getBySyncStateAfter(ExpenseSyncState.PENDING_DELETE, deleteAfterMs, deleteAfterId, 100)
             if (deletes.isEmpty()) break
             deleteAfterMs = deletes.last().updatedAtEpochMs
             deleteAfterId = deletes.last().id
 
             for (item in deletes) {
+                if (!isSessionValid()) return
                 val response = apiService.deleteExpense(item.id)
                 when {
                     response.isSuccessful || response.code() == 404 -> {
-                        expenseDao.markSynced(listOf(item.id))
+                        expenseDao.markSyncedIfUnchanged(item.id, item.updatedAtEpochMs, item.syncState)
                     }
                     isNonRetryableClientError(response.code()) -> {
                         expenseDao.upsert(item.copy(syncError = "HTTP_${response.code()}: Delete rejected"))
@@ -385,8 +408,12 @@ class ExpenseRepository @Inject constructor(
             if (deletes.size < 100) break
         }
 
+        if (!isSessionValid()) return
+
         // 4. Sync categories & merchant rules before pulling expenses (FK safety)
         categoryRepository.syncFromRemote()
+
+        if (!isSessionValid()) return
 
         // 5. Incremental keyset pull from backend
         val prefsSnapshot = syncPreferences.snapshot()
@@ -395,41 +422,45 @@ class ExpenseRepository @Inject constructor(
         var cursorAdvanced = false
         var fallbackServerTime: String? = null
         while (true) {
+            if (!isSessionValid()) return
             val resp = apiService.listExpenses(
                 updatedSince = nextUpdatedSince,
                 afterId = nextAfterId,
                 includeDeleted = true,
                 size = 100
             )
+            if (!isSessionValid()) return
             if (resp.items.isNotEmpty()) {
-                val merged = resp.items.mapNotNull { remote ->
-                    val existing = expenseDao.getById(remote.id)
-                    if (existing != null) {
-                        if (existing.syncState != ExpenseSyncState.SYNCED) {
-                            null // Keep unpushed local changes
-                        } else {
-                            remote.toLocalEntity(existing)
-                        }
-                    } else {
-                        val fpMatch = remote.smsFingerprint
-                            ?.takeIf { it.isNotBlank() }
-                            ?.let { expenseDao.getByFingerprint(it) }
-                        if (fpMatch != null) {
-                            unparsedSmsDao.relinkExpenseId(fpMatch.id, remote.id)
-                            if (fpMatch.syncState == ExpenseSyncState.PENDING_CREATE || fpMatch.syncState == ExpenseSyncState.SYNCED) {
-                                expenseDao.deleteById(fpMatch.id)
-                                remote.toLocalEntity(fpMatch)
+                database.withTransaction {
+                    val merged = resp.items.mapNotNull { remote ->
+                        val existing = expenseDao.getById(remote.id)
+                        if (existing != null) {
+                            if (existing.syncState != ExpenseSyncState.SYNCED) {
+                                null // Keep unpushed local changes
                             } else {
-                                expenseDao.updateId(fpMatch.id, remote.id)
-                                null
+                                remote.toLocalEntity(existing)
                             }
                         } else {
-                            remote.toLocalEntity(null)
+                            val fpMatch = remote.smsFingerprint
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { expenseDao.getByFingerprint(it) }
+                            if (fpMatch != null) {
+                                unparsedSmsDao.relinkExpenseId(fpMatch.id, remote.id)
+                                if (fpMatch.syncState == ExpenseSyncState.PENDING_CREATE || fpMatch.syncState == ExpenseSyncState.SYNCED) {
+                                    expenseDao.deleteById(fpMatch.id)
+                                    remote.toLocalEntity(fpMatch)
+                                } else {
+                                    expenseDao.updateId(fpMatch.id, remote.id)
+                                    null
+                                }
+                            } else {
+                                remote.toLocalEntity(null)
+                            }
                         }
                     }
-                }
-                if (merged.isNotEmpty()) {
-                    expenseDao.upsertAll(merged)
+                    if (merged.isNotEmpty()) {
+                        expenseDao.upsertAll(merged)
+                    }
                 }
                 val parsedCursor = parseKeysetCursor(resp.nextCursor)
                 if (parsedCursor != null) {
@@ -446,6 +477,7 @@ class ExpenseRepository @Inject constructor(
             }
             if (!resp.hasMore || resp.items.isEmpty()) break
         }
+        if (!isSessionValid()) return
         if (cursorAdvanced) {
             syncPreferences.setLastExpensePullCursor(nextUpdatedSince, nextAfterId)
         } else if (prefsSnapshot.lastExpensePullIso == null && !fallbackServerTime.isNullOrBlank()) {

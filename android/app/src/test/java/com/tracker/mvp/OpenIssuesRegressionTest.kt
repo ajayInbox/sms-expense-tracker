@@ -159,7 +159,8 @@ class OpenIssuesRegressionTest {
             merchantRuleDao = db.merchantRuleDao(),
             expenseDao = db.expenseDao(),
             databaseSeeder = databaseSeeder,
-            workScheduler = workScheduler
+            workScheduler = workScheduler,
+            database = db
         )
         expenseRepository = ExpenseRepository(
             apiService = apiService,
@@ -167,7 +168,9 @@ class OpenIssuesRegressionTest {
             unparsedSmsDao = db.unparsedSmsDao(),
             merchantRuleDao = db.merchantRuleDao(),
             categoryRepository = categoryRepository,
-            syncPreferences = syncPreferences
+            syncPreferences = syncPreferences,
+            database = db,
+            tokenStorage = tokenStorage
         )
         ruleRepository = com.tracker.mvp.data.repository.RuleRepository(
             apiService = apiService,
