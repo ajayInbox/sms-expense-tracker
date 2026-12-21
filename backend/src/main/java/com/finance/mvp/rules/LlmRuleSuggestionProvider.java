@@ -122,11 +122,17 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
         return Optional.of(parseCandidate(stripCodeFences(rawContent)));
     }
 
+    private static final int MAX_RESPONSE_BYTES = 256 * 1024;
+    private static final String GEMINI_API_KEY_HEADER = "x-goog-api-key";
+
     private String callGemini(String userPrompt) {
-        String baseUrl = (aiProperties.getBaseUrl() != null && !aiProperties.getBaseUrl().isBlank())
-            ? aiProperties.getBaseUrl().replaceAll("/+$", "")
-            : "https://generativelanguage.googleapis.com";
-        String url = baseUrl + "/v1beta/models/" + aiProperties.getModel() + ":generateContent?key=" + aiProperties.getApiKey();
+        String baseUrl = validateBaseUrl(
+            (aiProperties.getBaseUrl() != null && !aiProperties.getBaseUrl().isBlank())
+                ? aiProperties.getBaseUrl().replaceAll("/+$", "")
+                : "https://generativelanguage.googleapis.com"
+        );
+        String encodedModel = java.net.URLEncoder.encode(aiProperties.getModel(), StandardCharsets.UTF_8);
+        String url = baseUrl + "/v1beta/models/" + encodedModel + ":generateContent";
 
         Map<String, Object> payload = Map.of(
             "systemInstruction", Map.of("parts", List.of(Map.of("text", SYSTEM_PROMPT))),
@@ -137,7 +143,7 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
             )
         );
 
-        String responseBody = executeJsonPost("gemini", url, payload, null);
+        String responseBody = executeJsonPost("gemini", url, payload, null, aiProperties.getApiKey());
 
         try {
             JsonNode root = objectMapper.readTree(responseBody);
@@ -153,9 +159,11 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
     }
 
     private String callOpenAiCompatible(String userPrompt) {
-        String baseUrl = (aiProperties.getBaseUrl() != null && !aiProperties.getBaseUrl().isBlank())
-            ? aiProperties.getBaseUrl().replaceAll("/+$", "")
-            : "https://api.openai.com";
+        String baseUrl = validateBaseUrl(
+            (aiProperties.getBaseUrl() != null && !aiProperties.getBaseUrl().isBlank())
+                ? aiProperties.getBaseUrl().replaceAll("/+$", "")
+                : "https://api.openai.com"
+        );
         String url = baseUrl + "/v1/chat/completions";
 
         Map<String, Object> payload = Map.of(
@@ -168,7 +176,7 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
             )
         );
 
-        String responseBody = executeJsonPost("openai", url, payload, aiProperties.getApiKey());
+        String responseBody = executeJsonPost("openai", url, payload, aiProperties.getApiKey(), null);
 
         try {
             JsonNode root = objectMapper.readTree(responseBody);
@@ -183,7 +191,13 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
         }
     }
 
-    private String executeJsonPost(String provider, String url, Map<String, Object> payload, String bearerToken) {
+    private String executeJsonPost(
+        String provider,
+        String url,
+        Map<String, Object> payload,
+        String bearerToken,
+        String geminiApiKey
+    ) {
         String safeUrl = sanitizeUrl(url);
         long startNanos = System.nanoTime();
         RestClient.RequestBodySpec spec = restClient.post()
@@ -193,13 +207,16 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
         if (bearerToken != null && !bearerToken.isBlank()) {
             spec = spec.header(HttpHeaders.AUTHORIZATION, "Bearer " + bearerToken);
         }
+        if (geminiApiKey != null && !geminiApiKey.isBlank()) {
+            spec = spec.header(GEMINI_API_KEY_HEADER, geminiApiKey);
+        }
 
         try {
             return spec.body(payload).exchange((request, response) -> {
                 HttpStatusCode status = response.getStatusCode();
                 HttpHeaders headers = response.getHeaders();
                 MediaType contentType = headers.getContentType();
-                byte[] rawBytes = response.getBody().readAllBytes();
+                byte[] rawBytes = readBounded(response.getBody(), MAX_RESPONSE_BYTES);
                 String bodyText = new String(rawBytes, StandardCharsets.UTF_8);
                 long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
 
@@ -235,8 +252,9 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
             });
         } catch (RuntimeException ex) {
             long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+            String secretToMask = (bearerToken != null && !bearerToken.isBlank()) ? bearerToken : geminiApiKey;
             log.warn("AI HTTP request failed after {} ms (url={}, timeoutSeconds={}): {}",
-                elapsedMs, safeUrl, aiProperties.getTimeoutSeconds(), ex.getMessage());
+                elapsedMs, safeUrl, aiProperties.getTimeoutSeconds(), sanitizeSecret(ex.getMessage(), secretToMask));
             throw ex;
         }
     }
@@ -297,8 +315,10 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
 
     private String buildUserPrompt(RuleSuggestionContext context) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Generate a parser rule for this unparsed SMS report (failureReason=")
-            .append(sanitizeTag(context.failureReason())).append(").\n\n");
+        sb.append("Generate a parser rule for this unparsed SMS report.\n\n");
+        sb.append("<untrusted_failure_reason>\n")
+            .append(sanitizeTag(context.failureReason()))
+            .append("\n</untrusted_failure_reason>\n\n");
         sb.append("<untrusted_sms_sender>\n")
             .append(sanitizeTag(context.senderHeader()))
             .append("\n</untrusted_sms_sender>\n\n");
@@ -320,11 +340,48 @@ public class LlmRuleSuggestionProvider implements RuleSuggestionProvider {
         if (context.previousCandidateError() != null && !context.previousCandidateError().isBlank()) {
             sb.append("\n<previous_validation_error>\n")
                 .append("Your previous candidate was rejected with error: ")
-                .append(context.previousCandidateError())
+                .append(sanitizeTag(context.previousCandidateError()))
                 .append("\nFix this exact issue and return a valid JSON rule.\n</previous_validation_error>\n");
         }
 
         return sb.toString();
+    }
+
+    private static byte[] readBounded(java.io.InputStream inputStream, int maxBytes) throws java.io.IOException {
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = inputStream.read(chunk)) != -1) {
+            total += read;
+            if (total > maxBytes) {
+                throw new IllegalStateException("AI HTTP response exceeded maximum allowed size of " + maxBytes + " bytes");
+            }
+            buffer.write(chunk, 0, read);
+        }
+        return buffer.toByteArray();
+    }
+
+    private static String validateBaseUrl(String baseUrl) {
+        java.net.URI uri = java.net.URI.create(baseUrl);
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if ("https".equalsIgnoreCase(scheme)) {
+            return baseUrl;
+        }
+        if ("http".equalsIgnoreCase(scheme) && ("localhost".equalsIgnoreCase(host) || "127.0.0.1".equals(host))) {
+            return baseUrl;
+        }
+        throw new IllegalStateException("AI base URL must use https:// (http:// is allowed only for localhost/127.0.0.1)");
+    }
+
+    private static String sanitizeSecret(String message, String secret) {
+        if (message == null) return "";
+        String sanitized = sanitizeUrl(message);
+        if (secret != null && !secret.isBlank()) {
+            sanitized = sanitized.replace(secret, "***");
+        }
+        return sanitized;
     }
 
     private static String sanitizeUrl(String url) {

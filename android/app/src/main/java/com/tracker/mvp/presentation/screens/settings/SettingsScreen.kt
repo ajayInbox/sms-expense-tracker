@@ -644,7 +644,7 @@ fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "Encrypted local storage · Zero ad-tracking",
+                        text = "On-device SMS storage · Encrypted auth tokens · Zero ad-tracking",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                     )

@@ -40,9 +40,13 @@ public class RuleService {
 
     private static final Logger log = LoggerFactory.getLogger(RuleService.class);
     private static final int DAILY_REPORT_LIMIT = 20;
-    private static final Pattern LONG_DIGIT_SEQUENCE = Pattern.compile("\\d{10,}");
+    private static final int MAX_AI_LAST_ERROR_LENGTH = 2000;
+    private static final Pattern LONG_DIGIT_SEQUENCE = Pattern.compile("\\d(?:[\\s.-]?\\d){9,}");
+    private static final Pattern EMAIL_PATTERN = Pattern.compile(
+        "\\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}\\b"
+    );
     private static final Pattern OTP_KEYWORD_PATTERN = Pattern.compile(
-        "(?i)\\b(otp|one time password|verification code|cvv|mpin)\\b"
+        "(?i)\\b(otp|one[\\s-]+time\\s+password|verification\\s+code|auth\\s+code|login\\s+code|passcode|password|cvv|mpin|pin|2fa|secret\\s+code|do\\s+not\\s+share)\\b"
     );
 
     private static final String UPSERT_UNPARSED_SQL = """
@@ -182,64 +186,133 @@ public class RuleService {
     }
 
     @Transactional
-    public VerifyFailedResponse reportVerifyFailed(UUID reportId, VerifyFailedRequest request) {
+    public VerifyFailedResponse reportVerifyFailed(AuthenticatedUser user, UUID reportId, VerifyFailedRequest request) {
         UnparsedSmsReportEntity report = unparsedReportRepository.findById(reportId)
             .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "REPORT_NOT_FOUND", "Unparsed report not found"));
 
-        int nextFailures = report.getClientVerifyFailures() + 1;
-        report.setClientVerifyFailures(nextFailures);
-        report.setStatus(ReportStatus.NEEDS_ADMIN_REVIEW);
+        String resolvedRuleKey = report.getResolvedRuleKey();
+        if (resolvedRuleKey == null || resolvedRuleKey.isBlank()) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "REPORT_HAS_NO_ACTIVE_AI_RULE",
+                "Verification failure can only be reported for reports resolved by an AI rule"
+            );
+        }
+
+        if (report.getStatus() != ReportStatus.AI_RULE_ACTIVE && report.getStatus() != ReportStatus.NEEDS_ADMIN_REVIEW) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "REPORT_STATUS_NOT_VERIFIABLE",
+                "Verification failure cannot be reported when status is " + report.getStatus()
+            );
+        }
+
+        String requestedRuleKey = request.ruleKey() != null ? request.ruleKey().trim() : "";
+        if (!requestedRuleKey.isEmpty() && !requestedRuleKey.equals(resolvedRuleKey)) {
+            throw new ApiException(
+                HttpStatus.BAD_REQUEST,
+                "RULE_KEY_MISMATCH",
+                "Provided ruleKey does not match the report's resolved AI rule"
+            );
+        }
+
+        ParserRuleEntity rule = parserRuleRepository.findById(resolvedRuleKey)
+            .orElseThrow(() -> new ApiException(
+                HttpStatus.CONFLICT,
+                "RESOLVED_RULE_NOT_FOUND",
+                "Resolved rule for this report no longer exists"
+            ));
+        if (rule.getRuleSource() != RuleSource.AI) {
+            throw new ApiException(
+                HttpStatus.CONFLICT,
+                "RULE_NOT_AI_GENERATED",
+                "Only AI-generated rules support automatic verify-failed deactivation"
+            );
+        }
+
+        int insertedVote = jdbcTemplate.update(
+            """
+            INSERT INTO unparsed_report_verify_failures (
+                report_id, user_id, rule_key, failure_reason, client_rules_version
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT (report_id, user_id) DO NOTHING
+            """,
+            reportId,
+            user.userId(),
+            resolvedRuleKey,
+            request.failureReason().trim(),
+            request.clientRulesVersion()
+        );
+        if (insertedVote == 0) {
+            return new VerifyFailedResponse(
+                report.getId(),
+                report.getStatus(),
+                report.getClientVerifyFailures(),
+                null
+            );
+        }
 
         String failureNote = "Client verify failed (rules v" + request.clientRulesVersion() + "): " + request.failureReason().trim();
-        if (report.getAiLastError() == null || report.getAiLastError().isBlank()) {
-            report.setAiLastError(failureNote);
-        } else if (!report.getAiLastError().contains(failureNote)) {
-            report.setAiLastError(report.getAiLastError() + " | " + failureNote);
-        }
-        unparsedReportRepository.save(report);
+        Integer nextFailuresObj = jdbcTemplate.queryForObject(
+            """
+            UPDATE unparsed_sms_reports
+            SET client_verify_failures = client_verify_failures + 1,
+                status = 'NEEDS_ADMIN_REVIEW',
+                ai_last_error = CASE
+                    WHEN ai_last_error IS NULL OR btrim(ai_last_error) = '' THEN LEFT(?, ?)
+                    WHEN strpos(ai_last_error, ?) > 0 THEN LEFT(ai_last_error, ?)
+                    ELSE LEFT(ai_last_error || ' | ' || ?, ?)
+                END
+            WHERE id = ?
+            RETURNING client_verify_failures
+            """,
+            Integer.class,
+            failureNote,
+            MAX_AI_LAST_ERROR_LENGTH,
+            failureNote,
+            MAX_AI_LAST_ERROR_LENGTH,
+            failureNote,
+            MAX_AI_LAST_ERROR_LENGTH,
+            reportId
+        );
+        int nextFailures = nextFailuresObj != null ? nextFailuresObj : report.getClientVerifyFailures() + 1;
 
-        String targetRuleKey = (request.ruleKey() != null && !request.ruleKey().isBlank())
-            ? request.ruleKey().trim()
-            : report.getResolvedRuleKey();
-
-        String deactivatedRuleKey = null;
-        if (targetRuleKey != null && !targetRuleKey.isBlank()) {
-            ParserRuleEntity rule = parserRuleRepository.findById(targetRuleKey).orElse(null);
-            if (rule != null && rule.getRuleSource() == RuleSource.AI) {
-                int ruleFailures = rule.getVerifyFailureCount() + 1;
-                int threshold = Math.max(1, aiProperties.getVerifyFailureDisableThreshold());
-                if (ruleFailures >= threshold && rule.isActive()) {
-                    jdbcTemplate.update(
-                        """
-                        UPDATE parser_rules
-                        SET verify_failure_count = ?,
-                            is_active = FALSE,
-                            version = nextval('parser_rule_version_seq'),
-                            updated_at = NOW()
-                        WHERE rule_key = ?
-                        """,
-                        ruleFailures,
-                        targetRuleKey
-                    );
-                    deactivatedRuleKey = targetRuleKey;
-                } else {
-                    jdbcTemplate.update(
-                        """
-                        UPDATE parser_rules
-                        SET verify_failure_count = ?,
-                            updated_at = NOW()
-                        WHERE rule_key = ?
-                        """,
-                        ruleFailures,
-                        targetRuleKey
-                    );
+        int threshold = Math.max(1, aiProperties.getVerifyFailureDisableThreshold());
+        String deactivatedRuleKey = jdbcTemplate.query(
+            """
+            UPDATE parser_rules
+            SET verify_failure_count = verify_failure_count + 1,
+                is_active = CASE
+                    WHEN is_active = TRUE AND (verify_failure_count + 1) >= ? THEN FALSE
+                    ELSE is_active
+                END,
+                version = CASE
+                    WHEN is_active = TRUE AND (verify_failure_count + 1) >= ? THEN nextval('parser_rule_version_seq')
+                    ELSE version
+                END,
+                updated_at = NOW()
+            WHERE rule_key = ? AND rule_source = 'AI'
+            RETURNING rule_key, is_active, (verify_failure_count >= ?) AS crossed_threshold
+            """,
+            rs -> {
+                if (rs.next()) {
+                    boolean activeAfter = rs.getBoolean("is_active");
+                    boolean crossed = rs.getBoolean("crossed_threshold");
+                    if (!activeAfter && crossed && rule.isActive()) {
+                        return rs.getString("rule_key");
+                    }
                 }
-            }
-        }
+                return null;
+            },
+            threshold,
+            threshold,
+            resolvedRuleKey,
+            threshold
+        );
 
         return new VerifyFailedResponse(
             report.getId(),
-            report.getStatus(),
+            ReportStatus.NEEDS_ADMIN_REVIEW,
             nextFailures,
             deactivatedRuleKey
         );
@@ -328,9 +401,20 @@ public class RuleService {
                 "Masked SMS contains OTP or security keywords and cannot be reported"
             );
         }
+        Matcher emailMatcher = EMAIL_PATTERN.matcher(maskedBody);
+        while (emailMatcher.find()) {
+            String email = emailMatcher.group();
+            if (!"user@example.com".equalsIgnoreCase(email)) {
+                throw new ApiException(
+                    HttpStatus.UNPROCESSABLE_ENTITY,
+                    "UNMASKED_PII_DETECTED",
+                    "Masked SMS contains an unmasked email address; mask it to user@example.com before submitting"
+                );
+            }
+        }
         Matcher digitsMatcher = LONG_DIGIT_SEQUENCE.matcher(maskedBody);
         while (digitsMatcher.find()) {
-            String digits = digitsMatcher.group();
+            String digits = digitsMatcher.group().replaceAll("[\\s.-]", "");
             boolean allNines = digits.chars().allMatch(ch -> ch == '9');
             boolean maskedIndianPhone = digitsMatcher.start() > 0
                 && maskedBody.charAt(digitsMatcher.start() - 1) == '+'
@@ -341,7 +425,7 @@ public class RuleService {
                 throw new ApiException(
                     HttpStatus.UNPROCESSABLE_ENTITY,
                     "UNMASKED_PII_DETECTED",
-                    "Masked SMS contains unmasked 10+ digit sequence; mask reference/phone numbers before submitting"
+                    "Masked SMS contains unmasked 10+ digit sequence; mask reference/phone/card numbers before submitting"
                 );
             }
         }

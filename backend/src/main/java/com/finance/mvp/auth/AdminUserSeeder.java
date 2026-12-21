@@ -32,6 +32,10 @@ public class AdminUserSeeder implements ApplicationRunner {
         if (!properties.seedEnabled()) {
             return;
         }
+        if (properties.email() == null || properties.email().isBlank()
+            || properties.password() == null || properties.password().isBlank()) {
+            throw new IllegalStateException("ADMIN_EMAIL and ADMIN_PASSWORD must be configured when ADMIN_SEED_ENABLED=true");
+        }
         String email = properties.email().trim().toLowerCase(Locale.ROOT);
         if (userRepository.existsByEmailIgnoreCase(email)) {
             return;

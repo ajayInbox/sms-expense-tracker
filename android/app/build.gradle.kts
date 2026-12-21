@@ -25,13 +25,18 @@ fun normalizeBaseUrl(raw: String): String {
     return if (trimmed.endsWith("/")) trimmed else "$trimmed/"
 }
 
-fun resolveApiBaseUrl(variantKey: String, fallback: String): String {
+fun resolveApiBaseUrlOrNull(variantKey: String): String? {
     val raw = providers.gradleProperty("apiUrl").orNull?.takeIf { it.isNotBlank() }
         ?: getConfigValue(variantKey)
         ?: getConfigValue("API_BASE_URL")
-        ?: fallback
-    return normalizeBaseUrl(raw)
+    return raw?.let { normalizeBaseUrl(it) }
 }
+
+fun resolveApiBaseUrl(variantKey: String, fallback: String): String =
+    resolveApiBaseUrlOrNull(variantKey) ?: normalizeBaseUrl(fallback)
+
+fun escapeForJavaString(value: String): String =
+    value.replace("\\", "\\\\").replace("\"", "\\\"")
 
 android {
     namespace = "com.tracker.mvp"
@@ -66,20 +71,40 @@ android {
     buildTypes {
         debug {
             val debugApiUrl = resolveApiBaseUrl("API_BASE_URL_DEBUG", "http://127.0.0.1:8080/")
-            buildConfigField("String", "API_BASE_URL", "\"$debugApiUrl\"")
+            buildConfigField("String", "API_BASE_URL", "\"${escapeForJavaString(debugApiUrl)}\"")
         }
         release {
-            val releaseApiUrl = resolveApiBaseUrl("API_BASE_URL_RELEASE", "http://127.0.0.1:8080/")
-            buildConfigField("String", "API_BASE_URL", "\"$releaseApiUrl\"")
+            val releaseApiUrl = resolveApiBaseUrlOrNull("API_BASE_URL_RELEASE")
+            val effectiveReleaseApiUrl = releaseApiUrl ?: ""
+            buildConfigField("String", "API_BASE_URL", "\"${escapeForJavaString(effectiveReleaseApiUrl)}\"")
 
             if (!keystorePath.isNullOrBlank()) {
                 signingConfig = signingConfigs.getByName("release")
             }
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+    }
+
+    gradle.taskGraph.whenReady {
+        val runsReleaseArtifact = allTasks.any { task ->
+            task.project == project && (
+                task.name == "assembleRelease" ||
+                    task.name == "bundleRelease" ||
+                    task.name == "packageRelease"
+                )
+        }
+        if (runsReleaseArtifact) {
+            val releaseUrl = resolveApiBaseUrlOrNull("API_BASE_URL_RELEASE")
+            if (releaseUrl.isNullOrBlank() || !releaseUrl.startsWith("https://")) {
+                throw GradleException(
+                    "Release builds require API_BASE_URL_RELEASE (or API_BASE_URL / -PapiUrl) starting with https://"
+                )
+            }
         }
     }
 

@@ -15,6 +15,7 @@ import com.tracker.mvp.data.remote.dto.ExpenseBatchRequestDto
 import com.tracker.mvp.data.remote.dto.ExpenseDto
 import com.tracker.mvp.data.remote.dto.PatchExpenseRequestDto
 import com.tracker.mvp.data.remote.dto.SubmitUnparsedReportRequestDto
+import com.tracker.parser.SmsMasker
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import retrofit2.HttpException
@@ -238,7 +239,7 @@ class ExpenseRepository @Inject constructor(
             val response = apiService.submitUnparsedReport(
                 SubmitUnparsedReportRequestDto(
                     senderHeader = item.sender,
-                    maskedBody = maskedBody.trim(),
+                    maskedBody = SmsMasker.mask(maskedBody.trim()),
                     failureReason = item.failureReason,
                     clientRulesVersion = rulesVersion
                 )
@@ -263,7 +264,7 @@ class ExpenseRepository @Inject constructor(
             apiService.submitUnparsedReport(
                 SubmitUnparsedReportRequestDto(
                     senderHeader = sender,
-                    maskedBody = maskedBody.trim(),
+                    maskedBody = SmsMasker.mask(maskedBody.trim()),
                     failureReason = "LOW_CONFIDENCE_GENERIC",
                     clientRulesVersion = rulesVersion
                 )

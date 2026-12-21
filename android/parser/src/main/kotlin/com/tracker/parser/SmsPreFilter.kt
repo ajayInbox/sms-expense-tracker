@@ -8,8 +8,8 @@ object SmsPreFilter {
         data class Ignored(val reason: String) : PreFilterResult
     }
 
-    private val PERSONAL_NUMBER_PATTERN = Pattern.compile("^(?:\\+91)?[0-9]{10,}$")
-    private val SENDER_STRIP_REGEX = Regex("[\\s-]+")
+    private val PERSONAL_NUMBER_PATTERN = Pattern.compile("^\\+?[0-9]{7,}$")
+    private val SENDER_STRIP_REGEX = Regex("[\\s().-]+")
 
     private val OTP_PATTERN = Pattern.compile(
         "(?i)\\b(otp|one time password|verification code|cvv|mpin|secret code|do not share)\\b"

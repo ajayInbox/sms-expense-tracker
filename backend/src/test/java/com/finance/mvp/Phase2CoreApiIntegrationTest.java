@@ -416,6 +416,24 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
         );
         assertThat(otpReject.getStatusCode()).isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
 
+        // Spaced phone, formatted card, email, and passcode variants are also rejected
+        for (String badBody : List.of(
+            "Sent Rs.888.00 call +91 98765 43210",
+            "Spent Rs.888.00 on card 4111 1111 1111 1111",
+            "Alert for alice@gmail.com Rs.888.00 debited",
+            "Your passcode for Rs.888.00 login is 123456"
+        )) {
+            ResponseEntity<ApiError> reject = restTemplate.exchange(
+                "/api/v1/unparsed-reports",
+                HttpMethod.POST,
+                new HttpEntity<>(new SubmitUnparsedReportRequest("JD-KOTAKB-S", badBody, "NO_MATCHING_RULE", 10L), userHeaders),
+                ApiError.class
+            );
+            assertThat(reject.getStatusCode())
+                .withFailMessage("Expected 422 for body: %s, got %s", badBody, reject.getStatusCode())
+                .isEqualTo(HttpStatus.UNPROCESSABLE_ENTITY);
+        }
+
         // 2. Valid masked report deduplicates and increments occurrenceCount
         String maskedSample = "Sent Rs.8,888.88 from Kotak Bank AC X0000 to merchant@upi on 11-01-25. UPI Ref 999999999999.";
         ResponseEntity<SubmitUnparsedReportResponse> report1 = restTemplate.exchange(
