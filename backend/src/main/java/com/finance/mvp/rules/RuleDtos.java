@@ -29,7 +29,8 @@ public final class RuleDtos {
         int priority,
         long version,
         boolean isActive,
-        RuleSource ruleSource
+        RuleSource ruleSource,
+        UUID sourceReportId
     ) {
         public static ParserRuleDto from(ParserRuleEntity entity) {
             return new ParserRuleDto(
@@ -43,7 +44,8 @@ public final class RuleDtos {
                 entity.getPriority(),
                 entity.getVersion(),
                 entity.isActive(),
-                entity.getRuleSource()
+                entity.getRuleSource(),
+                entity.getSourceReportId()
             );
         }
     }

@@ -126,7 +126,7 @@ interface ExpenseDao {
         SELECT * FROM expenses
         WHERE deleted = 0
           AND status = 'DRAFT'
-          AND parse_confidence = 'LOW'
+          AND parse_confidence IN ('LOW', 'MEDIUM')
           AND raw_sms_sender IS NOT NULL
           AND raw_sms_body IS NOT NULL
         """

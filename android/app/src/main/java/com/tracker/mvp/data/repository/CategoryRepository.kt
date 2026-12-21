@@ -9,6 +9,7 @@ import com.tracker.mvp.data.local.dao.MerchantRuleDao
 import com.tracker.mvp.data.local.entity.ExpenseSyncState
 import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
+import com.tracker.mvp.data.local.entity.MerchantRuleSyncState
 import com.tracker.mvp.data.remote.ApiService
 import com.tracker.mvp.data.remote.dto.CreateCategoryRequestDto
 import com.tracker.mvp.data.remote.dto.UpsertMerchantRuleRequestDto
@@ -57,40 +58,109 @@ class CategoryRepository @Inject constructor(
             }
         }
 
+        val pendingUpserts = merchantRuleDao.getBySyncState(MerchantRuleSyncState.PENDING_UPSERT)
+        val pendingDeletes = merchantRuleDao.getBySyncState(MerchantRuleSyncState.PENDING_DELETE)
+        val pendingDeleteKeywords = pendingDeletes.map { it.keyword.trim().lowercase(Locale.ROOT) }.toSet()
+
+        // 1. Push any locally queued merchant rule upserts directly to backend
+        val stillPendingUpserts = mutableListOf<LocalMerchantRuleEntity>()
+        for (rule in pendingUpserts) {
+            val kw = rule.keyword.trim().lowercase(Locale.ROOT)
+            if (kw.isEmpty() || kw == "unknown merchant") {
+                merchantRuleDao.deleteById(rule.id)
+                continue
+            }
+            val pushRes = runCatching {
+                apiService.upsertMerchantRule(UpsertMerchantRuleRequestDto(kw, rule.categoryId))
+            }
+            if (pushRes.isSuccess) {
+                merchantRuleDao.deleteById(rule.id)
+            } else {
+                stillPendingUpserts.add(rule)
+            }
+        }
+
+        // 2. Fetch remote rules and resolve any locally queued deletes by UUID or keyword
+        val remoteRulesRaw = apiService.listMerchantRules()
+        val stillPendingDeletes = mutableListOf<LocalMerchantRuleEntity>()
+        val deletedRemoteIds = mutableSetOf<String>()
+        for (del in pendingDeletes) {
+            val kw = del.keyword.trim().lowercase(Locale.ROOT)
+            val isServerUuid = runCatching { UUID.fromString(del.id) }.isSuccess
+            val targetId = if (isServerUuid) {
+                del.id
+            } else {
+                remoteRulesRaw.firstOrNull {
+                    it.isUserOverride && it.keyword.trim().lowercase(Locale.ROOT) == kw
+                }?.id
+            }
+            if (targetId == null) {
+                merchantRuleDao.deleteById(del.id)
+            } else {
+                val delRes = runCatching { apiService.deleteMerchantRule(targetId) }
+                val resp = delRes.getOrNull()
+                if (resp != null && (resp.isSuccessful || resp.code() == 404)) {
+                    deletedRemoteIds.add(targetId)
+                    merchantRuleDao.deleteById(del.id)
+                } else {
+                    stillPendingDeletes.add(del)
+                }
+            }
+        }
+
+        val remoteRules = remoteRulesRaw
+            .filter { it.id !in deletedRemoteIds }
+            .filter { it.keyword.trim().lowercase(Locale.ROOT) !in pendingDeleteKeywords || !it.isUserOverride }
+            .map {
+                val updatedMs = runCatching { Instant.parse(it.updatedAt).toEpochMilli() }
+                    .getOrDefault(System.currentTimeMillis())
+                LocalMerchantRuleEntity(
+                    id = it.id,
+                    keyword = it.keyword,
+                    categoryId = it.categoryId,
+                    priority = it.priority,
+                    isUserOverride = it.isUserOverride,
+                    updatedAtEpochMs = updatedMs,
+                    syncState = MerchantRuleSyncState.SYNCED
+                )
+            }
+
         val pendingOutbox = expenseDao.getBySyncState(ExpenseSyncState.PENDING_CREATE, 500) +
             expenseDao.getBySyncState(ExpenseSyncState.PENDING_UPDATE, 500)
         val pendingOverridePairs = pendingOutbox.map {
             it.merchant.trim().lowercase(Locale.ROOT) to it.categoryId
         }.toSet()
         val preservedPendingOverrides = merchantRuleDao.getAll().filter {
-            it.isUserOverride && (it.keyword.trim().lowercase(Locale.ROOT) to it.categoryId) in pendingOverridePairs
+            it.isUserOverride &&
+                it.syncState == MerchantRuleSyncState.SYNCED &&
+                (it.keyword.trim().lowercase(Locale.ROOT) to it.categoryId) in pendingOverridePairs
         }
 
-        val remoteRules = apiService.listMerchantRules().map {
-            val updatedMs = runCatching { Instant.parse(it.updatedAt).toEpochMilli() }
-                .getOrDefault(System.currentTimeMillis())
-            LocalMerchantRuleEntity(
-                id = it.id,
-                keyword = it.keyword,
-                categoryId = it.categoryId,
-                priority = it.priority,
-                isUserOverride = it.isUserOverride,
-                updatedAtEpochMs = updatedMs
-            )
-        }
-        if (remoteRules.isNotEmpty()) {
+        if (remoteRules.isNotEmpty() || stillPendingUpserts.isNotEmpty() || stillPendingDeletes.isNotEmpty()) {
             val remoteUserOverrideKeywords = remoteRules
                 .filter { it.isUserOverride }
                 .map { it.keyword.trim().lowercase(Locale.ROOT) }
                 .toSet()
+            val pendingUpsertKeywords = stillPendingUpserts
+                .map { it.keyword.trim().lowercase(Locale.ROOT) }
+                .toSet()
             val rulesToKeep = preservedPendingOverrides.filter {
-                it.keyword.trim().lowercase(Locale.ROOT) !in remoteUserOverrideKeywords
+                val kw = it.keyword.trim().lowercase(Locale.ROOT)
+                kw !in remoteUserOverrideKeywords && kw !in pendingUpsertKeywords && kw !in pendingDeleteKeywords
             }
             database.withTransaction {
                 merchantRuleDao.deleteAll()
-                merchantRuleDao.upsertAll(remoteRules)
+                if (remoteRules.isNotEmpty()) {
+                    merchantRuleDao.upsertAll(remoteRules)
+                }
                 if (rulesToKeep.isNotEmpty()) {
                     merchantRuleDao.upsertAll(rulesToKeep)
+                }
+                if (stillPendingUpserts.isNotEmpty()) {
+                    merchantRuleDao.upsertAll(stillPendingUpserts)
+                }
+                if (stillPendingDeletes.isNotEmpty()) {
+                    merchantRuleDao.upsertAll(stillPendingDeletes)
                 }
             }
         }
@@ -166,8 +236,16 @@ class CategoryRepository @Inject constructor(
                 if (!response.isSuccessful && response.code() != 404) {
                     error("Failed to delete merchant rule (${response.code()})")
                 }
+                merchantRuleDao.deleteUserOverrideByKeyword(rule.keyword)
+            } else {
+                // Mark PENDING_DELETE so syncFromRemote() also deletes any matching server-side rule
+                merchantRuleDao.upsert(
+                    rule.copy(
+                        syncState = MerchantRuleSyncState.PENDING_DELETE,
+                        updatedAtEpochMs = System.currentTimeMillis()
+                    )
+                )
             }
-            merchantRuleDao.deleteUserOverrideByKeyword(rule.keyword)
         }
     }
 }

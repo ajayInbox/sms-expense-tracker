@@ -265,7 +265,8 @@ class Phase4SyncAndIngestionTest {
                       "instrumentType": "BANK_ACCOUNT",
                       "priority": 10,
                       "version": 19,
-                      "isActive": true
+                      "isActive": true,
+                      "sourceReportId": "rep-123"
                     }
                   ]
                 }
@@ -334,7 +335,8 @@ class Phase4SyncAndIngestionTest {
                       "instrumentType": "BANK_ACCOUNT",
                       "priority": 40,
                       "version": 19,
-                      "isActive": true
+                      "isActive": true,
+                      "sourceReportId": "rep-123"
                     }
                   ]
                 }
@@ -559,7 +561,7 @@ class Phase4SyncAndIngestionTest {
             rememberMerchantCategory = true
         )
 
-        // First verify CategoryRepository.syncFromRemote() preserves unpushed local user rule
+        // First verify CategoryRepository.syncFromRemote() pushes pending local user rule and keeps it synced
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """[{"id":"cat_food","name":"Food & Dining","iconKey":"restaurant","colorHex":"#FF6B6B","isSystem":true,"sortOrder":10}]"""
@@ -567,13 +569,19 @@ class Phase4SyncAndIngestionTest {
         )
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
-                """[{"id":"global-1","keyword":"swiggy","categoryId":"cat_food","priority":100,"isUserOverride":false,"updatedAt":"2026-11-26T10:00:00Z"}]"""
+                """{"id":"remote-user-rule-1","keyword":"third wave coffee","categoryId":"cat_food","priority":10,"isUserOverride":true,"updatedAt":"2026-11-26T17:00:00Z"}"""
+            )
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """[{"id":"global-1","keyword":"swiggy","categoryId":"cat_food","priority":100,"isUserOverride":false,"updatedAt":"2026-11-26T10:00:00Z"},{"id":"remote-user-rule-1","keyword":"third wave coffee","categoryId":"cat_food","priority":10,"isUserOverride":true,"updatedAt":"2026-11-26T17:00:00Z"}]"""
             )
         )
         categoryRepository.syncFromRemote()
         assertThat(db.merchantRuleDao().getAll().any {
             it.isUserOverride && it.keyword == "third wave coffee" && it.categoryId == "cat_food"
         }).isTrue()
+        server.takeRequest()
         server.takeRequest()
         server.takeRequest()
 

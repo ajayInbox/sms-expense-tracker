@@ -59,7 +59,8 @@ data class ParserRuleDto(
     val instrumentType: String,
     val priority: Int,
     val version: Long,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val sourceReportId: String? = null
 )
 
 @Serializable

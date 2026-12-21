@@ -77,7 +77,7 @@ class AppDatabaseMigrationTest {
         v1Helper.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
 
@@ -96,6 +96,43 @@ class AppDatabaseMigrationTest {
             assertThat(updated.remoteReportId).isEqualTo("rep-99")
             assertThat(updated.reportedAtRulesVersion).isEqualTo(18L)
             assertThat(updated.verifyFailedAtRulesVersion).isEqualTo(19L)
+
+            // Verify v2 -> v3 columns (merchant_category_rules.sync_state & parser_rules.source_report_id)
+            migratedDb.merchantRuleDao().upsert(
+                com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity(
+                    id = "user_test",
+                    keyword = "test",
+                    categoryId = "cat_food",
+                    priority = 10,
+                    isUserOverride = true,
+                    updatedAtEpochMs = 1L,
+                    syncState = com.tracker.mvp.data.local.entity.MerchantRuleSyncState.PENDING_UPSERT
+                )
+            )
+            assertThat(
+                migratedDb.merchantRuleDao().getBySyncState(
+                    com.tracker.mvp.data.local.entity.MerchantRuleSyncState.PENDING_UPSERT
+                )
+            ).hasSize(1)
+
+            migratedDb.parserRuleDao().upsertAll(
+                listOf(
+                    com.tracker.mvp.data.local.entity.LocalParserRuleEntity(
+                        ruleKey = "ai_rule_1",
+                        bankName = "KOTAK",
+                        tier = "UPI",
+                        senderPattern = ".*KOTAK.*",
+                        bodyPattern = ".*",
+                        directionDefault = "DEBIT",
+                        instrumentType = "UPI",
+                        priority = 40,
+                        version = 20L,
+                        isActive = true,
+                        sourceReportId = "rep-99"
+                    )
+                )
+            )
+            assertThat(migratedDb.parserRuleDao().getActiveRules().first().sourceReportId).isEqualTo("rep-99")
         } finally {
             migratedDb.close()
         }

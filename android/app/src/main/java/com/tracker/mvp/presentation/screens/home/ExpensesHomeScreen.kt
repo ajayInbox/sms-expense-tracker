@@ -94,6 +94,9 @@ fun ExpensesHomeScreen(
     val currentMonth = YearMonth.now()
     val currentMonthName = currentMonth.month.getDisplayName(TextStyle.FULL, Locale.getDefault())
     val previousMonthName = currentMonth.minusMonths(1).month.getDisplayName(TextStyle.FULL, Locale.getDefault())
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        viewModel.onResume()
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,

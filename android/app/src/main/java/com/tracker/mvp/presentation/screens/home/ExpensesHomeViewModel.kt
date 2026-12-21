@@ -79,8 +79,8 @@ class ExpensesHomeViewModel @Inject constructor(
     private val workScheduler: WorkScheduler
 ) : ViewModel() {
 
-    private val homeMonth = YearMonth.now()
-    private val selectedMonth = MutableStateFlow(homeMonth)
+    private val homeMonth = MutableStateFlow(YearMonth.now())
+    private val selectedMonth = MutableStateFlow(homeMonth.value)
     private val searchQuery = MutableStateFlow("")
     private val selectedCategoryId = MutableStateFlow<String?>(null)
     private val sourceFilter = MutableStateFlow(SourceFilter.ALL)
@@ -90,8 +90,12 @@ class ExpensesHomeViewModel @Inject constructor(
         expenseRepository.observeConfirmedForMonth(month)
     }
 
-    private val currentMonthExpensesFlow = expenseRepository.observeConfirmedForMonth(homeMonth)
-    private val homePreviousMonthExpensesFlow = expenseRepository.observeConfirmedForMonth(homeMonth.minusMonths(1))
+    private val currentMonthExpensesFlow = homeMonth.flatMapLatest { month ->
+        expenseRepository.observeConfirmedForMonth(month)
+    }
+    private val homePreviousMonthExpensesFlow = homeMonth.flatMapLatest { month ->
+        expenseRepository.observeConfirmedForMonth(month.minusMonths(1))
+    }
 
     val uiState: StateFlow<ExpensesHomeUiState> = combine(
         selectedMonth,
@@ -147,7 +151,7 @@ class ExpensesHomeViewModel @Inject constructor(
         }
 
         val zone = ZoneId.systemDefault()
-        val availableMonths = buildAvailableMonths(homeMonth, earliestConfirmedMs, month, zone)
+        val availableMonths = buildAvailableMonths(homeMonth.value, earliestConfirmedMs, month, zone)
         val grouped = filtered
             .groupBy { Instant.ofEpochMilli(it.occurredAtEpochMs).atZone(zone).toLocalDate() }
             .entries
@@ -167,7 +171,7 @@ class ExpensesHomeViewModel @Inject constructor(
         val filteredDebits = filtered.filter { it.direction != "CREDIT" }
         val filteredCredits = filtered.filter { it.direction == "CREDIT" }
 
-        val sparkline = buildSparklinePoints(currentMonthDebits, homeMonth, zone)
+        val sparkline = buildSparklinePoints(currentMonthDebits, homeMonth.value, zone)
         val currentMonthTotal = currentMonthDebits.sumOf { it.amountPaise }
         val currentMonthCreditsTotal = currentMonthCredits.sumOf { it.amountPaise }
         val categoryById = categories.associateBy { it.id }
@@ -265,6 +269,13 @@ class ExpensesHomeViewModel @Inject constructor(
         return sampled
     }
 
+    fun onResume() {
+        val now = YearMonth.now()
+        if (homeMonth.value != now) {
+            homeMonth.value = now
+        }
+    }
+
     fun selectMonth(month: YearMonth) {
         selectedMonth.value = month
     }
@@ -292,6 +303,7 @@ class ExpensesHomeViewModel @Inject constructor(
     fun refresh() {
         viewModelScope.launch {
             isRefreshing.value = true
+            onResume()
             expenseRepository.clearSyncErrors()
             workScheduler.enqueueInboxSync()
             workScheduler.enqueueExpenseSync()
