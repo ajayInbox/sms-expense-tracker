@@ -49,24 +49,37 @@ class InboxSyncWorker @AssistedInject constructor(
             else -> now - TimeUnit.DAYS.toMillis(DEFAULT_BACKFILL_DAYS)
         }
 
+        val startUserId = tokenStorage.getSession()?.userId ?: return Result.success()
         var scanned = 0
         var drafts = 0
         var unparsed = 0
         var abortedDueToLogout = false
 
-        smsInboxReader.readChunks(sinceMillis = sinceMillis, chunkSize = 200) { chunk ->
-            if (isStopped || tokenStorage.getSession() == null) {
-                abortedDueToLogout = true
-                return@readChunks
+        val completed = try {
+            smsInboxReader.readChunks(
+                sinceMillis = sinceMillis,
+                chunkSize = 200,
+                shouldContinue = { !isStopped && tokenStorage.getSession()?.userId == startUserId }
+            ) { chunk ->
+                if (isStopped || tokenStorage.getSession()?.userId != startUserId) {
+                    abortedDueToLogout = true
+                    return@readChunks
+                }
+                val summary = ingestSmsBatchUseCase(chunk, source = "SMS_BACKFILL")
+                scanned += summary.scannedCount
+                drafts += summary.draftsCreated
+                unparsed += summary.unparsedCreated
             }
-            val summary = ingestSmsBatchUseCase(chunk, source = "SMS_BACKFILL")
-            scanned += summary.scannedCount
-            drafts += summary.draftsCreated
-            unparsed += summary.unparsedCreated
+        } catch (_: SecurityException) {
+            return Result.failure()
         }
 
-        if (abortedDueToLogout || isStopped || tokenStorage.getSession() == null) {
-            return Result.success()
+        if (!completed || abortedDueToLogout || isStopped || tokenStorage.getSession()?.userId != startUserId) {
+            return if (!completed && !abortedDueToLogout && tokenStorage.getSession()?.userId == startUserId) {
+                Result.retry()
+            } else {
+                Result.success()
+            }
         }
 
         syncPreferences.setLastInboxSync(now, scanned, drafts, unparsed)

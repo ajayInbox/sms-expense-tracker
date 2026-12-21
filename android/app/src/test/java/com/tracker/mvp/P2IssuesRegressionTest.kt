@@ -173,7 +173,8 @@ class P2IssuesRegressionTest {
             merchantRuleDao = db.merchantRuleDao(),
             expenseDao = db.expenseDao(),
             databaseSeeder = databaseSeeder,
-            workScheduler = workScheduler
+            workScheduler = workScheduler,
+            database = db
         )
         expenseRepository = ExpenseRepository(
             apiService = apiService,
@@ -181,7 +182,9 @@ class P2IssuesRegressionTest {
             unparsedSmsDao = db.unparsedSmsDao(),
             merchantRuleDao = db.merchantRuleDao(),
             categoryRepository = categoryRepository,
-            syncPreferences = syncPreferences
+            syncPreferences = syncPreferences,
+            database = db,
+            tokenStorage = tokenStorage
         )
         ruleRepository = RuleRepository(
             apiService = apiService,

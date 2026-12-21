@@ -23,7 +23,11 @@ class TokenRefreshAuthenticator @Inject constructor(
         }
 
         val path = response.request.url.encodedPath
-        if (path.endsWith("/auth/login") || path.endsWith("/auth/register") || path.endsWith("/auth/refresh")) {
+        if (path.endsWith("/auth/login") ||
+            path.endsWith("/auth/register") ||
+            path.endsWith("/auth/refresh") ||
+            path.endsWith("/auth/logout")
+        ) {
             return null
         }
 
@@ -57,7 +61,7 @@ class TokenRefreshAuthenticator @Inject constructor(
                         null
                     }
                 } else {
-                    if (refreshResponse.code() == 401) {
+                    if (refreshResponse.code() in listOf(400, 401, 403)) {
                         tokenStorage.clear(emitExpired = true)
                     }
                     null

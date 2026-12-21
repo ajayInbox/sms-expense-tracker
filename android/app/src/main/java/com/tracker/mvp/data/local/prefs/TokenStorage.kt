@@ -80,7 +80,7 @@ class TokenStorage internal constructor(
             .putString(KEY_USER_ID, session.userId)
             .putString(KEY_USER_EMAIL, session.userEmail)
             .putString(KEY_USER_NAME, session.userName)
-            .apply()
+            .commit()
         _sessionFlow.value = session
     }
 
@@ -100,17 +100,17 @@ class TokenStorage internal constructor(
     }
 
     @Synchronized
-    fun getAccessToken(): String? = prefs.getString(KEY_ACCESS_TOKEN, null)?.let(::decrypt)
+    fun getAccessToken(): String? = _sessionFlow.value?.accessToken
 
     @Synchronized
-    fun getRefreshToken(): String? = prefs.getString(KEY_REFRESH_TOKEN, null)?.let(::decrypt)
+    fun getRefreshToken(): String? = _sessionFlow.value?.refreshToken
 
     @Synchronized
     fun getSession(): StoredSession? = _sessionFlow.value
 
     @Synchronized
     fun clear(emitExpired: Boolean = false) {
-        prefs.edit().clear().apply()
+        prefs.edit().clear().commit()
         _sessionFlow.value = null
         if (emitExpired) {
             _authExpiredEvents.tryEmit(Unit)
@@ -120,12 +120,14 @@ class TokenStorage internal constructor(
     private fun readSessionSync(): StoredSession? {
         val rawAccess = prefs.getString(KEY_ACCESS_TOKEN, null) ?: return null
         val rawRefresh = prefs.getString(KEY_REFRESH_TOKEN, null) ?: return null
-        val access = decrypt(rawAccess)
-        val refresh = decrypt(rawRefresh)
-        if (access == null || refresh == null) {
-            prefs.edit().clear().apply()
+        val accessResult = decryptResult(rawAccess)
+        val refreshResult = decryptResult(rawRefresh)
+        if (accessResult is DecryptResult.PermanentFailure || refreshResult is DecryptResult.PermanentFailure) {
+            prefs.edit().clear().commit()
             return null
         }
+        val access = (accessResult as? DecryptResult.Ok)?.value ?: return null
+        val refresh = (refreshResult as? DecryptResult.Ok)?.value ?: return null
         val userId = prefs.getString(KEY_USER_ID, null) ?: return null
         val email = prefs.getString(KEY_USER_EMAIL, null) ?: return null
         val name = prefs.getString(KEY_USER_NAME, null) ?: return null
@@ -149,21 +151,33 @@ class TokenStorage internal constructor(
         }
     }
 
-    private fun decrypt(stored: String): String? {
-        if (!stored.startsWith(ENC_PREFIX)) return null
+    private sealed interface DecryptResult {
+        data class Ok(val value: String) : DecryptResult
+        data object PermanentFailure : DecryptResult
+        data object TransientFailure : DecryptResult
+    }
+
+    private fun decryptResult(stored: String): DecryptResult {
+        if (!stored.startsWith(ENC_PREFIX)) return DecryptResult.PermanentFailure
         return try {
             val key = keyProvider.getOrCreateKey()
             val raw = Base64.decode(stored.removePrefix(ENC_PREFIX), Base64.NO_WRAP)
-            if (raw.isEmpty()) return null
+            if (raw.isEmpty()) return DecryptResult.PermanentFailure
             val ivLen = raw[0].toInt() and 0xFF
-            if (ivLen <= 0 || raw.size <= 1 + ivLen) return null
+            if (ivLen <= 0 || raw.size <= 1 + ivLen) return DecryptResult.PermanentFailure
             val iv = raw.copyOfRange(1, 1 + ivLen)
             val cipherText = raw.copyOfRange(1 + ivLen, raw.size)
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
-            String(cipher.doFinal(cipherText), StandardCharsets.UTF_8)
+            DecryptResult.Ok(String(cipher.doFinal(cipherText), StandardCharsets.UTF_8))
+        } catch (_: javax.crypto.AEADBadTagException) {
+            DecryptResult.PermanentFailure
+        } catch (_: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            DecryptResult.PermanentFailure
+        } catch (_: IllegalArgumentException) {
+            DecryptResult.PermanentFailure
         } catch (_: Throwable) {
-            null
+            DecryptResult.TransientFailure
         }
     }
 

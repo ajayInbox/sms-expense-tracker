@@ -134,7 +134,8 @@ class Phase4SyncAndIngestionTest {
             merchantRuleDao = db.merchantRuleDao(),
             expenseDao = db.expenseDao(),
             databaseSeeder = databaseSeeder,
-            workScheduler = workScheduler
+            workScheduler = workScheduler,
+            database = db
         )
         expenseRepository = ExpenseRepository(
             apiService = apiService,
@@ -142,7 +143,9 @@ class Phase4SyncAndIngestionTest {
             unparsedSmsDao = db.unparsedSmsDao(),
             merchantRuleDao = db.merchantRuleDao(),
             categoryRepository = categoryRepository,
-            syncPreferences = syncPreferences
+            syncPreferences = syncPreferences,
+            database = db,
+            tokenStorage = tokenStorage
         )
         ruleRepository = RuleRepository(
             apiService = apiService,

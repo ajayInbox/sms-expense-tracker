@@ -1,5 +1,7 @@
 package com.tracker.mvp.data.repository
 
+import androidx.room.withTransaction
+import com.tracker.mvp.data.local.AppDatabase
 import com.tracker.mvp.data.local.DatabaseSeeder
 import com.tracker.mvp.data.local.dao.CategoryDao
 import com.tracker.mvp.data.local.dao.ExpenseDao
@@ -25,7 +27,8 @@ class CategoryRepository @Inject constructor(
     private val merchantRuleDao: MerchantRuleDao,
     private val expenseDao: ExpenseDao,
     private val databaseSeeder: DatabaseSeeder,
-    private val workScheduler: WorkScheduler
+    private val workScheduler: WorkScheduler,
+    private val database: AppDatabase
 ) {
     fun observeCategories(): Flow<List<LocalCategoryEntity>> = categoryDao.observeAll()
 
@@ -48,8 +51,10 @@ class CategoryRepository @Inject constructor(
             )
         }
         if (remoteCats.isNotEmpty()) {
-            categoryDao.deleteAllUserCategories()
-            categoryDao.upsertAll(remoteCats)
+            database.withTransaction {
+                categoryDao.deleteAllUserCategories()
+                categoryDao.upsertAll(remoteCats)
+            }
         }
 
         val pendingOutbox = expenseDao.getBySyncState(ExpenseSyncState.PENDING_CREATE, 500) +
@@ -81,10 +86,12 @@ class CategoryRepository @Inject constructor(
             val rulesToKeep = preservedPendingOverrides.filter {
                 it.keyword.trim().lowercase(Locale.ROOT) !in remoteUserOverrideKeywords
             }
-            merchantRuleDao.deleteAll()
-            merchantRuleDao.upsertAll(remoteRules)
-            if (rulesToKeep.isNotEmpty()) {
-                merchantRuleDao.upsertAll(rulesToKeep)
+            database.withTransaction {
+                merchantRuleDao.deleteAll()
+                merchantRuleDao.upsertAll(remoteRules)
+                if (rulesToKeep.isNotEmpty()) {
+                    merchantRuleDao.upsertAll(rulesToKeep)
+                }
             }
         }
     }
@@ -111,9 +118,11 @@ class CategoryRepository @Inject constructor(
             if (!response.isSuccessful && response.code() != 404) {
                 error("Failed to delete category (${response.code()})")
             }
-            expenseDao.reassignCategoryToOther(categoryId, System.currentTimeMillis())
-            merchantRuleDao.deleteByCategoryId(categoryId)
-            categoryDao.deleteById(categoryId)
+            database.withTransaction {
+                expenseDao.reassignCategoryToOther(categoryId, System.currentTimeMillis())
+                merchantRuleDao.deleteByCategoryId(categoryId)
+                categoryDao.deleteById(categoryId)
+            }
             workScheduler.enqueueExpenseSync()
         }
     }

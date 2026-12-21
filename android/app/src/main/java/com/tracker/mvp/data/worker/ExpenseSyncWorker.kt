@@ -20,18 +20,21 @@ class ExpenseSyncWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result {
-        if (tokenStorage.getSession() == null) {
-            return Result.success()
-        }
+        val startUserId = tokenStorage.getSession()?.userId ?: return Result.success()
         return try {
-            expenseRepository.syncOutboxAndPull()
+            expenseRepository.syncOutboxAndPull(expectedUserId = startUserId)
             Result.success()
         } catch (e: IOException) {
-            Result.retry()
+            if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
         } catch (e: HttpException) {
-            if (e.code() >= 500 || e.code() == 429) Result.retry() else Result.failure()
+            val retryable = e.code() >= 500 || e.code() == 429 || e.code() == 408
+            if (retryable && runAttemptCount < MAX_RETRY_ATTEMPTS) Result.retry() else Result.failure()
         } catch (_: Exception) {
-            Result.retry()
+            if (runAttemptCount >= MAX_RETRY_ATTEMPTS) Result.failure() else Result.retry()
         }
+    }
+
+    companion object {
+        private const val MAX_RETRY_ATTEMPTS = 5
     }
 }
