@@ -7,6 +7,7 @@ import android.provider.Telephony
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import com.tracker.parser.SmsPreFilter
 
 class SmsBroadcastReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -25,6 +26,7 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
             }
         }
         if (sender.isBlank() || fullBody.isBlank()) return
+        if (!shouldEnqueueSms(sender, fullBody)) return
 
         val work = OneTimeWorkRequestBuilder<LiveSmsWorker>()
             .addTag(WorkScheduler.TAG_LIVE_SMS)
@@ -38,5 +40,16 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
             .build()
 
         WorkManager.getInstance(context).enqueue(work)
+    }
+
+    companion object {
+        // Keep well below WorkManager's 10 KB serialized Data limit
+        internal const val MAX_BODY_BYTES = 4096
+
+        internal fun shouldEnqueueSms(sender: String, body: String): Boolean {
+            if (sender.isBlank() || body.isBlank()) return false
+            if (body.toByteArray(Charsets.UTF_8).size > MAX_BODY_BYTES) return false
+            return SmsPreFilter.evaluate(sender, body, includeCredits = true) is SmsPreFilter.PreFilterResult.Pass
+        }
     }
 }

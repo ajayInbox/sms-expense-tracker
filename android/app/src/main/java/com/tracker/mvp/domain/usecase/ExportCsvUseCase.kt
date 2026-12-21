@@ -44,7 +44,9 @@ class ExportCsvUseCase @Inject constructor(
         sb.appendLine("Date,Merchant,Category,Direction,AmountINR,PaymentInstrument,Source,Notes")
         for (expense in expenses) {
             val dateStr = formatter.format(Instant.ofEpochMilli(expense.occurredAtEpochMs))
-            val catName = categories[expense.categoryId]?.name ?: expense.categoryId
+            val catName = categories[expense.categoryId]?.name
+                ?: categories["cat_other"]?.name
+                ?: "Other"
             val amountStr = BigDecimal.valueOf(expense.amountPaise, 2).toPlainString()
             sb.append(csvCell(dateStr)).append(',')
                 .append(csvCell(expense.merchant)).append(',')
@@ -60,7 +62,18 @@ class ExportCsvUseCase @Inject constructor(
     }
 
     private fun csvCell(value: String): String {
-        val escaped = value.replace("\"", "\"\"")
+        val safeValue = if (isFormulaInjectionRisk(value)) "'$value" else value
+        val escaped = safeValue.replace("\"", "\"\"")
         return "\"$escaped\""
+    }
+
+    private fun isFormulaInjectionRisk(value: String): Boolean {
+        if (value.isEmpty()) return false
+        val first = value[0]
+        if (first == '=' || first == '+' || first == '-' || first == '@' || first == '\t' || first == '\r') {
+            return true
+        }
+        val trimmed = value.trimStart()
+        return trimmed.isNotEmpty() && trimmed[0] in charArrayOf('=', '+', '-', '@')
     }
 }

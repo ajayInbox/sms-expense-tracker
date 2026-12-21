@@ -148,7 +148,7 @@ class AiRuleGenerationIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(rulesResp.getBody().rules())
             .anyMatch(r -> r.ruleKey().equals(resolvedRuleKey) && r.isActive() && r.ruleSource() == RuleSource.AI);
 
-        // First verify-failed: escalates report to NEEDS_ADMIN_REVIEW, increments failure count to 1 (still active)
+        // First verify-failed by user1: escalates report to NEEDS_ADMIN_REVIEW, increments failure count to 1 (still active)
         ResponseEntity<VerifyFailedResponse> vf1 = restTemplate.exchange(
             "/api/v1/unparsed-reports/" + reportId + "/verify-failed",
             HttpMethod.POST,
@@ -160,11 +160,24 @@ class AiRuleGenerationIntegrationTest extends AbstractPostgresIntegrationTest {
         assertThat(vf1.getBody().clientVerifyFailures()).isEqualTo(1);
         assertThat(vf1.getBody().deactivatedRuleKey()).isNull();
 
-        // Second verify-failed: crosses threshold=2 and auto-deactivates the AI rule
-        ResponseEntity<VerifyFailedResponse> vf2 = restTemplate.exchange(
+        // Duplicate verify-failed by the SAME user1: deduplicated (does NOT increment or deactivate)
+        ResponseEntity<VerifyFailedResponse> vf1Dup = restTemplate.exchange(
             "/api/v1/unparsed-reports/" + reportId + "/verify-failed",
             HttpMethod.POST,
             new HttpEntity<>(new VerifyFailedRequest(resolvedRuleKey, createdRule.getVersion(), "AMOUNT_PARSE_FAILED"), userHeaders),
+            VerifyFailedResponse.class
+        );
+        assertThat(vf1Dup.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(vf1Dup.getBody().clientVerifyFailures()).isEqualTo(1);
+        assertThat(vf1Dup.getBody().deactivatedRuleKey()).isNull();
+        assertThat(parserRuleRepository.findById(resolvedRuleKey).orElseThrow().isActive()).isTrue();
+
+        // Second verify-failed by a DISTINCT user2: crosses threshold=2 and auto-deactivates the AI rule
+        HttpHeaders user2Headers = registerAndAuthUser();
+        ResponseEntity<VerifyFailedResponse> vf2 = restTemplate.exchange(
+            "/api/v1/unparsed-reports/" + reportId + "/verify-failed",
+            HttpMethod.POST,
+            new HttpEntity<>(new VerifyFailedRequest(resolvedRuleKey, createdRule.getVersion(), "AMOUNT_PARSE_FAILED"), user2Headers),
             VerifyFailedResponse.class
         );
         assertThat(vf2.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -364,6 +377,80 @@ class AiRuleGenerationIntegrationTest extends AbstractPostgresIntegrationTest {
             );
             assertThat(pending).isZero();
         });
+    }
+
+    @Test
+    void verifyFailedRejectsMismatchedRuleKeyAndNonAiResolvedReports() {
+        HttpHeaders userHeaders = registerAndAuthUser();
+        HttpHeaders otherUserHeaders = registerAndAuthUser();
+
+        // Report A gets an active AI rule
+        String maskedA = "Kotak authz A Rs.8,888.88 from A/c XX0000 to merchant@upi on 11-Jan-25";
+        when(ruleSuggestionProvider.suggestRule(any())).thenReturn(Optional.of(
+            new CandidateRuleDto(
+                "kotak_authz_a_v1",
+                "KOTAK",
+                RuleTier.UPI,
+                "(?i).*KOTAK.*",
+                "(?i)kotak\\s+authz\\s+a\\s+(?:rs\\.?|inr|₹)\\s*(?P<amount>[0-9,]+(?:\\.[0-9]{1,2})?)\\s+from\\s+a/c\\s+(?:x+|\\*+)(?P<last4>\\d{4})\\s+to\\s+(?P<merchant>[a-z0-9._@-]+)",
+                "DEBIT",
+                InstrumentType.UPI,
+                10,
+                "Authz test rule A"
+            )
+        ));
+        UUID reportA = restTemplate.exchange(
+            "/api/v1/unparsed-reports",
+            HttpMethod.POST,
+            new HttpEntity<>(new SubmitUnparsedReportRequest("JD-KOTAKB-S", maskedA, "NO_MATCHING_RULE", 18L), userHeaders),
+            SubmitUnparsedReportResponse.class
+        ).getBody().reportId();
+
+        awaitUntil(Duration.ofSeconds(10), () -> {
+            String status = jdbcTemplate.queryForObject(
+                "SELECT status FROM unparsed_sms_reports WHERE id = ?", String.class, reportA
+            );
+            assertThat(status).isEqualTo(ReportStatus.AI_RULE_ACTIVE.name());
+        });
+        String ruleKeyA = jdbcTemplate.queryForObject(
+            "SELECT resolved_rule_key FROM unparsed_sms_reports WHERE id = ?", String.class, reportA
+        );
+
+        // Attempting to target a different ruleKey via reportA is rejected
+        ResponseEntity<ApiError> mismatchResp = restTemplate.exchange(
+            "/api/v1/unparsed-reports/" + reportA + "/verify-failed",
+            HttpMethod.POST,
+            new HttpEntity<>(new VerifyFailedRequest("ai_some_other_rule", 18L, "NO_MATCHING_RULE"), otherUserHeaders),
+            ApiError.class
+        );
+        assertThat(mismatchResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(mismatchResp.getBody().code()).isEqualTo("RULE_KEY_MISMATCH");
+
+        // Report B has no AI rule (escalated to NEEDS_ADMIN_REVIEW with resolved_rule_key = NULL)
+        when(ruleSuggestionProvider.suggestRule(any())).thenReturn(Optional.empty());
+        UUID reportB = restTemplate.exchange(
+            "/api/v1/unparsed-reports",
+            HttpMethod.POST,
+            new HttpEntity<>(new SubmitUnparsedReportRequest("JD-KOTAKB-S", "Kotak authz B Rs.8,888.88 at Store", "NO_MATCHING_RULE", 18L), userHeaders),
+            SubmitUnparsedReportResponse.class
+        ).getBody().reportId();
+        awaitUntil(Duration.ofSeconds(10), () -> {
+            String status = jdbcTemplate.queryForObject(
+                "SELECT status FROM unparsed_sms_reports WHERE id = ?", String.class, reportB
+            );
+            assertThat(status).isEqualTo(ReportStatus.NEEDS_ADMIN_REVIEW.name());
+        });
+
+        // Attempting to disable ruleKeyA using unrelated reportB is rejected
+        ResponseEntity<ApiError> noRuleResp = restTemplate.exchange(
+            "/api/v1/unparsed-reports/" + reportB + "/verify-failed",
+            HttpMethod.POST,
+            new HttpEntity<>(new VerifyFailedRequest(ruleKeyA, 18L, "NO_MATCHING_RULE"), otherUserHeaders),
+            ApiError.class
+        );
+        assertThat(noRuleResp.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(noRuleResp.getBody().code()).isEqualTo("REPORT_HAS_NO_ACTIVE_AI_RULE");
+        assertThat(parserRuleRepository.findById(ruleKeyA).orElseThrow().isActive()).isTrue();
     }
 
     private static void awaitUntil(Duration timeout, Runnable assertion) {

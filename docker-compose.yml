@@ -28,10 +28,10 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/sms_expense_tracker
       DB_USER: postgres
       DB_PASS: ${POSTGRES_PASSWORD:-postgres}
-      JWT_SECRET: ${JWT_SECRET:-dev-only-change-this-secret-key-at-least-32-bytes-long}
-      ADMIN_SEED_ENABLED: ${ADMIN_SEED_ENABLED:-true}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@financetracker.local}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-AdminPass123!}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET (>= 32 bytes)}
+      ADMIN_SEED_ENABLED: ${ADMIN_SEED_ENABLED:-false}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
     ports:
       - "8080:8080"
 

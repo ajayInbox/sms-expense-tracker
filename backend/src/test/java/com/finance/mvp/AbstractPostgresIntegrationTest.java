@@ -25,6 +25,7 @@ public abstract class AbstractPostgresIntegrationTest {
     @BeforeEach
     void cleanDatabase() {
         // Order respects FK constraints: children first, then parents.
+        cleanupJdbcTemplate.execute("DELETE FROM unparsed_report_verify_failures");
         cleanupJdbcTemplate.execute("UPDATE parser_rules SET source_report_id = NULL WHERE source_report_id IS NOT NULL");
         cleanupJdbcTemplate.execute("DELETE FROM unparsed_sms_reports WHERE resolved_rule_key IS NOT NULL");
         cleanupJdbcTemplate.execute(

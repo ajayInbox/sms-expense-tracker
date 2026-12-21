@@ -37,9 +37,10 @@ public class UnparsedReportController {
 
     @PostMapping("/{id}/verify-failed")
     public ResponseEntity<VerifyFailedResponse> verifyFailed(
+        @AuthenticationPrincipal AuthenticatedUser user,
         @PathVariable UUID id,
         @Valid @RequestBody VerifyFailedRequest request
     ) {
-        return ResponseEntity.ok(ruleService.reportVerifyFailed(id, request));
+        return ResponseEntity.ok(ruleService.reportVerifyFailed(user, id, request));
     }
 }
