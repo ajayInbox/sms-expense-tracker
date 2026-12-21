@@ -525,7 +525,10 @@ fun AllTransactionsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { pickerYear-- }) {
+                        IconButton(
+                            onClick = { if (pickerYear > 2000) pickerYear-- },
+                            enabled = pickerYear > 2000
+                        ) {
                             Icon(Icons.Rounded.ChevronLeft, contentDescription = "Previous year")
                         }
                         Text(

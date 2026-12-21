@@ -15,4 +15,23 @@ class CurrencyFormatterTest {
         assertThat(CurrencyFormatter.parseInputToPaise("1,25,450.50")).isEqualTo(12_545_050L)
         assertThat(CurrencyFormatter.parseInputToPaise("0")).isNull()
     }
+
+    @Test
+    fun handlesEdgeCasesAndRejectsInvalidInput() {
+        assertThat(CurrencyFormatter.formatPaise(0L)).isEqualTo("₹0.00")
+        assertThat(CurrencyFormatter.formatPaise(-12_345L)).isEqualTo("-₹123.45")
+        val minFormatted = CurrencyFormatter.formatPaise(Long.MIN_VALUE)
+        assertThat(minFormatted).startsWith("-₹")
+        assertThat(minFormatted).endsWith(".08")
+        assertThat(minFormatted).doesNotContain("--")
+
+        assertThat(CurrencyFormatter.paiseToInputString(0L)).isEqualTo("")
+        assertThat(CurrencyFormatter.paiseToInputString(50_000L)).isEqualTo("500")
+        assertThat(CurrencyFormatter.paiseToInputString(50_075L)).isEqualTo("500.75")
+
+        assertThat(CurrencyFormatter.parseInputToPaise("1e2")).isNull()
+        assertThat(CurrencyFormatter.parseInputToPaise("+100")).isNull()
+        assertThat(CurrencyFormatter.parseInputToPaise("-50")).isNull()
+        assertThat(CurrencyFormatter.parseInputToPaise("10000001")).isNull()
+    }
 }
