@@ -9,7 +9,11 @@ import com.finance.mvp.expense.ExpenseDtos.ExpenseBatchResponse;
 import com.finance.mvp.expense.ExpenseDtos.ExpenseDto;
 import com.finance.mvp.expense.ExpenseDtos.PatchExpenseRequest;
 import com.finance.mvp.expense.ExpenseEnums.ExpenseStatus;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.criteria.CriteriaBuilder;
+import jakarta.persistence.criteria.CriteriaQuery;
 import jakarta.persistence.criteria.Predicate;
+import jakarta.persistence.criteria.Root;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -29,18 +33,23 @@ import java.util.UUID;
 @Service
 public class ExpenseService {
 
+    private static final int MAX_OFFSET_PAGE = 1000;
+
     private final ExpenseRepository expenseRepository;
     private final ExpenseBatchRepository expenseBatchRepository;
     private final CategoryRepository categoryRepository;
+    private final EntityManager entityManager;
 
     public ExpenseService(
         ExpenseRepository expenseRepository,
         ExpenseBatchRepository expenseBatchRepository,
-        CategoryRepository categoryRepository
+        CategoryRepository categoryRepository,
+        EntityManager entityManager
     ) {
         this.expenseRepository = expenseRepository;
         this.expenseBatchRepository = expenseBatchRepository;
         this.categoryRepository = categoryRepository;
+        this.entityManager = entityManager;
     }
 
     public ExpenseBatchResponse ingestBatch(AuthenticatedUser user, ExpenseBatchRequest request) {
@@ -74,7 +83,7 @@ public class ExpenseService {
         int page,
         int size
     ) {
-        int safePage = Math.max(0, page);
+        int safePage = Math.min(Math.max(0, page), MAX_OFFSET_PAGE);
         int safeSize = Math.min(Math.max(1, size), 200);
         Instant effectiveUpdatedSince = updatedSince;
         UUID effectiveAfterId = afterId;
@@ -127,10 +136,21 @@ public class ExpenseService {
         };
 
         if (useKeyset) {
-            Sort keysetSort = Sort.by(Sort.Direction.ASC, "updatedAt").and(Sort.by(Sort.Direction.ASC, "id"));
-            List<ExpenseEntity> fetched = expenseRepository
-                .findAll(spec, PageRequest.of(0, safeSize + 1, keysetSort))
-                .getContent();
+            CriteriaBuilder cb = entityManager.getCriteriaBuilder();
+            CriteriaQuery<ExpenseEntity> cq = cb.createQuery(ExpenseEntity.class);
+            Root<ExpenseEntity> root = cq.from(ExpenseEntity.class);
+            Predicate where = spec.toPredicate(root, cq, cb);
+            if (where != null) {
+                cq.where(where);
+            }
+            if (effectiveUpdatedSince == null && effectiveAfterId != null) {
+                cq.orderBy(cb.asc(root.get("id")));
+            } else {
+                cq.orderBy(cb.asc(root.get("updatedAt")), cb.asc(root.get("id")));
+            }
+            List<ExpenseEntity> fetched = entityManager.createQuery(cq)
+                .setMaxResults(safeSize + 1)
+                .getResultList();
             boolean hasMore = fetched.size() > safeSize;
             List<ExpenseEntity> slice = hasMore ? fetched.subList(0, safeSize) : fetched;
             List<ExpenseDto> items = slice.stream().map(ExpenseDto::from).toList();
