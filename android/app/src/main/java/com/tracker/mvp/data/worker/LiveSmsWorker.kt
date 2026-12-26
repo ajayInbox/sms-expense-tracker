@@ -15,6 +15,7 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.tracker.mvp.MainActivity
+import com.tracker.mvp.data.local.entity.ExpenseDirection
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.prefs.SyncPreferences
 import com.tracker.mvp.data.local.prefs.TokenStorage
@@ -51,7 +52,11 @@ class LiveSmsWorker @AssistedInject constructor(
         if (summary.draftsCreated > 0) {
             summary.createdDrafts.firstOrNull()?.let { draft ->
                 val formatted = formatRupees(draft.amountPaise)
-                val prefix = if (draft.direction == "CREDIT") "New credit draft" else "New draft"
+                val prefix = when (ExpenseDirection.normalize(draft.direction)) {
+                    ExpenseDirection.CREDIT -> "New credit draft"
+                    ExpenseDirection.TRANSFER -> "New transfer draft"
+                    else -> "New draft"
+                }
                 postReviewNotification(
                     notificationId = draft.id.hashCode(),
                     title = "$prefix: $formatted at ${draft.merchant}",

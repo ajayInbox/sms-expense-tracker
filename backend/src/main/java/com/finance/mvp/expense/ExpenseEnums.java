@@ -19,7 +19,8 @@ public final class ExpenseEnums {
 
     public enum ExpenseDirection {
         DEBIT,
-        CREDIT
+        CREDIT,
+        TRANSFER
     }
 
     public enum ParseConfidence {

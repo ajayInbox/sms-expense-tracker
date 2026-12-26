@@ -742,4 +742,237 @@ class Phase2CoreApiIntegrationTest extends AbstractPostgresIntegrationTest {
         );
         assertThat(rulesAfter.getBody()).noneMatch(r -> r.id().equals(created.id()));
     }
+
+    @Test
+    void supportsTransferExpenseDirectionAcrossBatchPatchAndList() {
+        HttpHeaders userHeaders = registerAndAuthUser();
+        UUID transferId = UUID.randomUUID();
+        UUID debitToTransferId = UUID.randomUUID();
+
+        ExpenseBatchRequest batchReq = new ExpenseBatchRequest(List.of(
+            new ExpenseBatchItemRequest(
+                transferId,
+                null,
+                ExpenseStatus.CONFIRMED,
+                ExpenseSource.MANUAL,
+                250000L,
+                "INR",
+                ExpenseDirection.TRANSFER,
+                "Self Transfer",
+                "UPI",
+                null,
+                "cat_transfers",
+                Instant.parse("2026-12-01T10:00:00Z"),
+                null,
+                ParseConfidence.HIGH,
+                "Moved to savings"
+            ),
+            new ExpenseBatchItemRequest(
+                debitToTransferId,
+                null,
+                ExpenseStatus.CONFIRMED,
+                ExpenseSource.MANUAL,
+                500000L,
+                "INR",
+                ExpenseDirection.DEBIT,
+                "HDFC Card Bill",
+                "Bank",
+                null,
+                "cat_transfers",
+                Instant.parse("2026-12-02T10:00:00Z"),
+                null,
+                ParseConfidence.HIGH,
+                null
+            )
+        ));
+
+        ResponseEntity<ExpenseBatchResponse> batchResp = restTemplate.exchange(
+            "/api/v1/expenses/batch",
+            HttpMethod.POST,
+            new HttpEntity<>(batchReq, userHeaders),
+            ExpenseBatchResponse.class
+        );
+        assertThat(batchResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(batchResp.getBody().createdIds()).containsExactlyInAnyOrder(transferId, debitToTransferId);
+        assertThat(batchResp.getBody().errors()).isEmpty();
+
+        ResponseEntity<ExpenseDto> patchResp = restTemplate.exchange(
+            "/api/v1/expenses/" + debitToTransferId,
+            HttpMethod.PATCH,
+            new HttpEntity<>(
+                new PatchExpenseRequest(null, null, ExpenseDirection.TRANSFER, null, null, null, null, null, null, null, null),
+                userHeaders
+            ),
+            ExpenseDto.class
+        );
+        assertThat(patchResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(patchResp.getBody().direction()).isEqualTo(ExpenseDirection.TRANSFER);
+
+        ResponseEntity<PageResponse<ExpenseDto>> listResp = restTemplate.exchange(
+            "/api/v1/expenses?status=CONFIRMED",
+            HttpMethod.GET,
+            new HttpEntity<>(userHeaders),
+            new ParameterizedTypeReference<>() {}
+        );
+        assertThat(listResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(listResp.getBody().items())
+            .filteredOn(e -> e.id().equals(transferId) || e.id().equals(debitToTransferId))
+            .hasSize(2)
+            .allMatch(e -> e.direction() == ExpenseDirection.TRANSFER);
+    }
+
+    @Test
+    void transferDirectionHandlesIdempotencyTransitionsValidationSyncAndIsolation() {
+        HttpHeaders ownerHeaders = registerAndAuthUser();
+        HttpHeaders otherUserHeaders = registerAndAuthUser();
+        UUID id = UUID.randomUUID();
+        String fingerprint = "fp_transfer_" + UUID.randomUUID();
+        Instant occurred = Instant.parse("2026-12-03T09:15:00Z");
+
+        ExpenseBatchItemRequest transferItem = new ExpenseBatchItemRequest(
+            id,
+            fingerprint,
+            ExpenseStatus.CONFIRMED,
+            ExpenseSource.SMS_LIVE,
+            750000L,
+            "INR",
+            ExpenseDirection.TRANSFER,
+            "Savings Sweep",
+            "UPI",
+            "1234",
+            "cat_transfers",
+            occurred,
+            null,
+            ParseConfidence.HIGH,
+            "Initial transfer"
+        );
+
+        // Create and re-submit duplicate batch: idempotency must keep TRANSFER
+        ResponseEntity<ExpenseBatchResponse> first = restTemplate.exchange(
+            "/api/v1/expenses/batch",
+            HttpMethod.POST,
+            new HttpEntity<>(new ExpenseBatchRequest(List.of(transferItem)), ownerHeaders),
+            ExpenseBatchResponse.class
+        );
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(first.getBody().createdIds()).containsExactly(id);
+
+        ResponseEntity<ExpenseBatchResponse> dup = restTemplate.exchange(
+            "/api/v1/expenses/batch",
+            HttpMethod.POST,
+            new HttpEntity<>(new ExpenseBatchRequest(List.of(transferItem)), ownerHeaders),
+            ExpenseBatchResponse.class
+        );
+        assertThat(dup.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(dup.getBody().duplicateIds()).containsExactly(id);
+        assertThat(dup.getBody().createdIds()).isEmpty();
+
+        // PATCH with direction = null must leave TRANSFER intact
+        ResponseEntity<ExpenseDto> patchNotesOnly = restTemplate.exchange(
+            "/api/v1/expenses/" + id,
+            HttpMethod.PATCH,
+            new HttpEntity<>(
+                new PatchExpenseRequest(null, null, null, null, null, null, null, null, "Updated note", null, null),
+                ownerHeaders
+            ),
+            ExpenseDto.class
+        );
+        assertThat(patchNotesOnly.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(patchNotesOnly.getBody().direction()).isEqualTo(ExpenseDirection.TRANSFER);
+        assertThat(patchNotesOnly.getBody().notes()).isEqualTo("Updated note");
+
+        // Roundtrip TRANSFER -> CREDIT -> DEBIT -> TRANSFER
+        for (ExpenseDirection next : List.of(ExpenseDirection.CREDIT, ExpenseDirection.DEBIT, ExpenseDirection.TRANSFER)) {
+            ResponseEntity<ExpenseDto> resp = restTemplate.exchange(
+                "/api/v1/expenses/" + id,
+                HttpMethod.PATCH,
+                new HttpEntity<>(
+                    new PatchExpenseRequest(null, null, next, null, null, null, null, null, null, null, null),
+                    ownerHeaders
+                ),
+                ExpenseDto.class
+            );
+            assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(resp.getBody().direction()).isEqualTo(next);
+        }
+
+        // Soft-delete & restore preserves TRANSFER
+        ResponseEntity<ExpenseDto> deleted = restTemplate.exchange(
+            "/api/v1/expenses/" + id,
+            HttpMethod.PATCH,
+            new HttpEntity<>(
+                new PatchExpenseRequest(null, null, null, null, null, null, null, null, null, null, true),
+                ownerHeaders
+            ),
+            ExpenseDto.class
+        );
+        assertThat(deleted.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(deleted.getBody().deleted()).isTrue();
+        assertThat(deleted.getBody().direction()).isEqualTo(ExpenseDirection.TRANSFER);
+
+        ResponseEntity<ExpenseDto> restored = restTemplate.exchange(
+            "/api/v1/expenses/" + id,
+            HttpMethod.PATCH,
+            new HttpEntity<>(
+                new PatchExpenseRequest(null, null, null, null, null, null, null, null, null, null, false),
+                ownerHeaders
+            ),
+            ExpenseDto.class
+        );
+        assertThat(restored.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(restored.getBody().deleted()).isFalse();
+        assertThat(restored.getBody().direction()).isEqualTo(ExpenseDirection.TRANSFER);
+
+        // Incremental sync via updatedSince returns TRANSFER
+        ResponseEntity<PageResponse<ExpenseDto>> syncResp = restTemplate.exchange(
+            "/api/v1/expenses?updatedSince=2020-01-01T00:00:00Z",
+            HttpMethod.GET,
+            new HttpEntity<>(ownerHeaders),
+            new ParameterizedTypeReference<>() {}
+        );
+        assertThat(syncResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(syncResp.getBody().items())
+            .filteredOn(e -> e.id().equals(id))
+            .singleElement()
+            .satisfies(e -> assertThat(e.direction()).isEqualTo(ExpenseDirection.TRANSFER));
+
+        // Invalid direction value in batch payload is rejected cleanly with 400
+        HttpHeaders jsonHeaders = new HttpHeaders();
+        jsonHeaders.putAll(ownerHeaders);
+        jsonHeaders.setContentType(MediaType.APPLICATION_JSON);
+        String badJson = """
+            {"items":[{
+              "id":"%s",
+              "status":"CONFIRMED",
+              "source":"MANUAL",
+              "amountPaise":10000,
+              "currency":"INR",
+              "direction":"INVALID_DIR",
+              "merchant":"Test",
+              "categoryId":"cat_transfers",
+              "occurredAt":"2026-12-03T09:15:00Z",
+              "parseConfidence":"HIGH"
+            }]}
+            """.formatted(UUID.randomUUID());
+        ResponseEntity<ApiError> badResp = restTemplate.exchange(
+            "/api/v1/expenses/batch",
+            HttpMethod.POST,
+            new HttpEntity<>(badJson, jsonHeaders),
+            ApiError.class
+        );
+        assertThat(badResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(badResp.getBody().code()).isEqualTo("MALFORMED_JSON");
+
+        // Cross-user PATCH on another user's TRANSFER returns 404
+        ResponseEntity<ApiError> crossUserPatch = restTemplate.exchange(
+            "/api/v1/expenses/" + id,
+            HttpMethod.PATCH,
+            new HttpEntity<>(
+                new PatchExpenseRequest(null, null, ExpenseDirection.DEBIT, null, null, null, null, null, null, null, null),
+                otherUserHeaders
+            ),
+            ApiError.class
+        );
+        assertThat(crossUserPatch.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
 }

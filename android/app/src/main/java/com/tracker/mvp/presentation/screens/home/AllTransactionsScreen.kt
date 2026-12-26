@@ -158,6 +158,13 @@ fun AllTransactionsScreen(
                                     color = Color(0xFF15803D)
                                 )
                             }
+                            if (uiState.totalTransfersPaise > 0L) {
+                                Text(
+                                    text = "⇄ ${CurrencyFormatter.formatPaise(uiState.totalTransfersPaise)} transfers",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -416,6 +423,8 @@ fun AllTransactionsScreen(
                                         "${CurrencyFormatter.formatPaise(group.totalPaise)} · +${CurrencyFormatter.formatPaise(group.creditsPaise)}"
                                     group.creditsPaise > 0L ->
                                         "+ ${CurrencyFormatter.formatPaise(group.creditsPaise)}"
+                                    group.totalPaise == 0L && group.transfersPaise > 0L ->
+                                        "⇄ ${CurrencyFormatter.formatPaise(group.transfersPaise)}"
                                     else -> CurrencyFormatter.formatPaise(group.totalPaise)
                                 }
                                 Text(

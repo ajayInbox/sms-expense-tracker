@@ -18,6 +18,7 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import com.google.common.truth.Truth.assertThat
 import com.tracker.mvp.data.local.AppDatabase
 import com.tracker.mvp.data.local.DatabaseSeeder
+import com.tracker.mvp.data.local.entity.ExpenseDirection
 import com.tracker.mvp.data.local.entity.ExpenseSyncState
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.prefs.SecretKeyProvider
@@ -613,6 +614,82 @@ class P2IssuesRegressionTest {
         assertThat(upgraded.paymentInstrument).isEqualTo("ONECARD CC ••9900")
         assertThat(upgraded.categoryId).isEqualTo("cat_shopping")
         assertThat(upgraded.syncState).isEqualTo(ExpenseSyncState.PENDING_UPDATE)
+    }
+
+    @Test
+    fun transferDirectionIsPersistedAndExcludedFromSpendAndCredits() = runTest {
+        assertThat(ExpenseDirection.normalize("transfer")).isEqualTo(ExpenseDirection.TRANSFER)
+        assertThat(ExpenseDirection.normalize("CREDIT")).isEqualTo(ExpenseDirection.CREDIT)
+        assertThat(ExpenseDirection.normalize("unknown")).isEqualTo(ExpenseDirection.DEBIT)
+        assertThat(ExpenseDirection.normalize(null)).isEqualTo(ExpenseDirection.DEBIT)
+
+        val currentMonth = YearMonth.now()
+        val occurredMs = currentMonth.atDay(1).atTime(10, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        expenseRepository.saveOrUpdateExpense(
+            existingId = null,
+            amountPaise = 100_000L,
+            merchant = "Swiggy",
+            categoryId = "cat_food",
+            occurredAtEpochMs = occurredMs,
+            paymentInstrument = "UPI",
+            notes = null,
+            status = "CONFIRMED",
+            rememberMerchantCategory = false,
+            direction = ExpenseDirection.DEBIT
+        )
+        expenseRepository.saveOrUpdateExpense(
+            existingId = null,
+            amountPaise = 20_000L,
+            merchant = "Cashback",
+            categoryId = "cat_other",
+            occurredAtEpochMs = occurredMs + 1_000L,
+            paymentInstrument = "UPI",
+            notes = null,
+            status = "CONFIRMED",
+            rememberMerchantCategory = false,
+            direction = ExpenseDirection.CREDIT
+        )
+        val savedTransfer = expenseRepository.saveOrUpdateExpense(
+            existingId = null,
+            amountPaise = 500_000L,
+            merchant = "Self Transfer",
+            categoryId = "cat_transfers",
+            occurredAtEpochMs = occurredMs + 2_000L,
+            paymentInstrument = "UPI",
+            notes = "Moved to savings",
+            status = "CONFIRMED",
+            rememberMerchantCategory = false,
+            direction = ExpenseDirection.TRANSFER
+        )
+        assertThat(savedTransfer.direction).isEqualTo(ExpenseDirection.TRANSFER)
+
+        val vm = ExpensesHomeViewModel(
+            expenseRepository = expenseRepository,
+            categoryRepository = categoryRepository,
+            syncPreferences = syncPreferences,
+            workScheduler = workScheduler,
+            appContext = context
+        )
+        val job = launch { vm.uiState.collect {} }
+        shadowOf(Looper.getMainLooper()).idle()
+        val state = vm.uiState.first { it.confirmedCount == 3 }
+        job.cancel()
+
+        assertThat(state.totalSpentPaise).isEqualTo(100_000L)
+        assertThat(state.unfilteredMonthTotalPaise).isEqualTo(100_000L)
+        assertThat(state.totalCreditsPaise).isEqualTo(20_000L)
+        assertThat(state.unfilteredMonthCreditsPaise).isEqualTo(20_000L)
+        assertThat(state.totalTransfersPaise).isEqualTo(500_000L)
+        assertThat(state.unfilteredMonthTransfersPaise).isEqualTo(500_000L)
+        assertThat(state.categoryBreakdown.map { it.categoryId }).containsExactly("cat_food")
+        assertThat(state.groups).hasSize(1)
+        assertThat(state.groups.first().totalPaise).isEqualTo(100_000L)
+        assertThat(state.groups.first().creditsPaise).isEqualTo(20_000L)
+        assertThat(state.groups.first().transfersPaise).isEqualTo(500_000L)
+
+        val csv = ExportCsvUseCase(db.expenseDao(), db.categoryDao())(currentMonth)
+        assertThat(csv).contains("\"TRANSFER\",\"5000.00\"")
     }
 
     private fun makeExpense(

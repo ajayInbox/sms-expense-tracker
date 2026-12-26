@@ -5,6 +5,7 @@ import com.tracker.mvp.data.local.AppDatabase
 import com.tracker.mvp.data.local.dao.ExpenseDao
 import com.tracker.mvp.data.local.dao.MerchantRuleDao
 import com.tracker.mvp.data.local.dao.UnparsedSmsDao
+import com.tracker.mvp.data.local.entity.ExpenseDirection
 import com.tracker.mvp.data.local.entity.ExpenseSyncState
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.entity.LocalMerchantRuleEntity
@@ -116,7 +117,7 @@ class ExpenseRepository @Inject constructor(
     ): LocalExpenseEntity {
         val now = System.currentTimeMillis()
         val existing = existingId?.let { expenseDao.getById(it) }
-        val normalizedDirection = if (direction.equals("CREDIT", ignoreCase = true)) "CREDIT" else "DEBIT"
+        val normalizedDirection = ExpenseDirection.normalize(direction)
         val entity = if (existing != null) {
             val nextSync = if (existing.syncState == ExpenseSyncState.PENDING_CREATE) {
                 ExpenseSyncState.PENDING_CREATE
@@ -590,7 +591,7 @@ class ExpenseRepository @Inject constructor(
             source = source,
             amountPaise = amountPaise,
             currency = currency,
-            direction = direction,
+            direction = ExpenseDirection.normalize(direction),
             merchant = merchant,
             paymentInstrument = paymentInstrument,
             accountLast4 = accountLast4,

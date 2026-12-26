@@ -198,6 +198,15 @@ fun ExpensesHomeScreen(
                                             color = Color(0xFF15803D)
                                         )
                                     }
+                                    if (uiState.unfilteredMonthTransfersPaise > 0L) {
+                                        Text(
+                                            text = "⇄ ${CurrencyFormatter.formatPaise(uiState.unfilteredMonthTransfersPaise)} transfers excluded",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                 }
 
                                 val hasSyncError = uiState.syncErrorCount > 0 && !uiState.isRefreshing

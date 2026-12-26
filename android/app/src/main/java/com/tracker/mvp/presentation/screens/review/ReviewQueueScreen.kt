@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tracker.mvp.data.local.entity.ExpenseDirection
 import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.entity.LocalUnparsedSmsEntity
@@ -683,18 +684,32 @@ private fun DraftCard(
                 }
 
                 Column(horizontalAlignment = Alignment.End) {
-                    val isCredit = draft.direction == "CREDIT"
+                    val normalizedDirection = ExpenseDirection.normalize(draft.direction)
+                    val isCredit = normalizedDirection == ExpenseDirection.CREDIT
+                    val isTransfer = normalizedDirection == ExpenseDirection.TRANSFER
                     Text(
-                        text = (if (isCredit) "+ " else "") + CurrencyFormatter.formatPaise(draft.amountPaise),
+                        text = when {
+                            isCredit -> "+ ${CurrencyFormatter.formatPaise(draft.amountPaise)}"
+                            isTransfer -> "⇄ ${CurrencyFormatter.formatPaise(draft.amountPaise)}"
+                            else -> CurrencyFormatter.formatPaise(draft.amountPaise)
+                        },
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontFeatureSettings = "tnum",
                             fontSize = 21.sp
                         ),
                         fontWeight = FontWeight.Bold,
-                        color = if (isCredit) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurface
+                        color = when {
+                            isCredit -> Color(0xFF15803D)
+                            isTransfer -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
                     )
                     Text(
-                        text = if (isCredit) "Credit · $relativeTime" else relativeTime,
+                        text = when {
+                            isCredit -> "Credit · $relativeTime"
+                            isTransfer -> "Transfer · $relativeTime"
+                            else -> relativeTime
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (isCredit) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -885,7 +900,9 @@ private fun DismissedDraftsList(
         } else {
             items(items, key = { it.id }) { item ->
                 val cat = categoryMap[item.categoryId]
-                val isCredit = item.direction == "CREDIT"
+                val normalizedDirection = ExpenseDirection.normalize(item.direction)
+                val isCredit = normalizedDirection == ExpenseDirection.CREDIT
+                val isTransfer = normalizedDirection == ExpenseDirection.TRANSFER
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -909,10 +926,18 @@ private fun DismissedDraftsList(
                                 )
                             }
                             Text(
-                                text = (if (isCredit) "+ " else "") + CurrencyFormatter.formatPaise(item.amountPaise),
+                                text = when {
+                                    isCredit -> "+ ${CurrencyFormatter.formatPaise(item.amountPaise)}"
+                                    isTransfer -> "⇄ ${CurrencyFormatter.formatPaise(item.amountPaise)}"
+                                    else -> CurrencyFormatter.formatPaise(item.amountPaise)
+                                },
                                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.Bold,
-                                color = if (isCredit) Color(0xFF15803D) else MaterialTheme.colorScheme.onSurface
+                                color = when {
+                                    isCredit -> Color(0xFF15803D)
+                                    isTransfer -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
                             )
                             androidx.compose.material3.IconButton(onClick = { onDelete(item) }) {
                                 Icon(

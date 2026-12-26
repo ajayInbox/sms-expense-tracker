@@ -12,6 +12,21 @@ object ExpenseSyncState {
     const val PENDING_DELETE = "PENDING_DELETE"
 }
 
+object ExpenseDirection {
+    const val DEBIT = "DEBIT"
+    const val CREDIT = "CREDIT"
+    const val TRANSFER = "TRANSFER"
+
+    fun normalize(raw: String?): String {
+        val trimmed = raw?.trim()
+        return when {
+            trimmed.equals(CREDIT, ignoreCase = true) -> CREDIT
+            trimmed.equals(TRANSFER, ignoreCase = true) -> TRANSFER
+            else -> DEBIT
+        }
+    }
+}
+
 @Entity(
     tableName = "expenses",
     indices = [

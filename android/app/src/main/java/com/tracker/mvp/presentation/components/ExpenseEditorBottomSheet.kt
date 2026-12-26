@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.tracker.mvp.data.local.entity.ExpenseDirection
 import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import java.time.Instant
 import java.time.LocalTime
@@ -96,7 +97,7 @@ fun ExpenseEditorBottomSheet(
     var merchantText by remember(initial) { mutableStateOf(initial.merchant) }
     var selectedCategoryId by remember(initial) { mutableStateOf(initial.categoryId) }
     var selectedDirection by remember(initial) {
-        mutableStateOf(if (initial.direction == "CREDIT") "CREDIT" else "DEBIT")
+        mutableStateOf(ExpenseDirection.normalize(initial.direction))
     }
     var occurredAtMs by remember(initial) { mutableLongStateOf(initial.occurredAtEpochMs) }
     var instrumentText by remember(initial) { mutableStateOf(initial.paymentInstrument) }
@@ -189,14 +190,19 @@ fun ExpenseEditorBottomSheet(
             Text("Type", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
-                    selected = selectedDirection == "DEBIT",
-                    onClick = { selectedDirection = "DEBIT" },
-                    label = { Text("Expense (Debit)") }
+                    selected = selectedDirection == ExpenseDirection.DEBIT,
+                    onClick = { selectedDirection = ExpenseDirection.DEBIT },
+                    label = { Text("Debit") }
                 )
                 FilterChip(
-                    selected = selectedDirection == "CREDIT",
-                    onClick = { selectedDirection = "CREDIT" },
-                    label = { Text("Credit / Refund") }
+                    selected = selectedDirection == ExpenseDirection.CREDIT,
+                    onClick = { selectedDirection = ExpenseDirection.CREDIT },
+                    label = { Text("Credit") }
+                )
+                FilterChip(
+                    selected = selectedDirection == ExpenseDirection.TRANSFER,
+                    onClick = { selectedDirection = ExpenseDirection.TRANSFER },
+                    label = { Text("Transfer") }
                 )
             }
 
