@@ -49,6 +49,16 @@ class ExpenseRepository @Inject constructor(
         return expenseDao.observeConfirmedBetween(startMs, endMs)
     }
 
+    fun observeConfirmedForMonths(
+        startMonth: YearMonth,
+        endMonthInclusive: YearMonth,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Flow<List<LocalExpenseEntity>> {
+        val startMs = startMonth.atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        val endMs = endMonthInclusive.plusMonths(1).atDay(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+        return expenseDao.observeConfirmedBetween(startMs, endMs)
+    }
+
     fun observeDrafts(): Flow<List<LocalExpenseEntity>> = expenseDao.observeDrafts()
 
     fun observeIgnoredDrafts(): Flow<List<LocalExpenseEntity>> = expenseDao.observeIgnoredDrafts()
