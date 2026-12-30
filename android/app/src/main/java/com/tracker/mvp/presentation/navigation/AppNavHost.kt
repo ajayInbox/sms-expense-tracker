@@ -24,8 +24,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import java.time.YearMonth
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,6 +44,7 @@ import androidx.navigation.compose.rememberNavController
 import com.tracker.mvp.data.local.prefs.SyncPreferences
 import com.tracker.mvp.data.repository.AuthRepository
 import com.tracker.mvp.data.repository.ExpenseRepository
+import com.tracker.mvp.presentation.screens.analytics.AnalyticsScreen
 import com.tracker.mvp.presentation.screens.auth.SignInScreen
 import com.tracker.mvp.presentation.screens.auth.SignUpScreen
 import com.tracker.mvp.presentation.screens.home.AllTransactionsScreen
@@ -69,7 +73,14 @@ object Routes {
     const val MAIN = "main"
     const val CATEGORIES = "categories"
     const val MERCHANT_RULES = "merchant_rules"
+    const val ANALYTICS = "analytics"
 }
+
+private data class PendingExpensesFilter(
+    val month: YearMonth,
+    val categoryId: String?,
+    val searchQuery: String?
+)
 
 @HiltViewModel
 class AppShellViewModel @Inject constructor(
@@ -104,6 +115,7 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
     val reviewBadge by shellViewModel.reviewBadgeCount.collectAsStateWithLifecycle()
     val resolvedStartDestination by shellViewModel.startDestination.collectAsStateWithLifecycle()
     var selectedMainTab by rememberSaveable { mutableIntStateOf(0) }
+    var pendingExpensesFilter by remember { mutableStateOf<PendingExpensesFilter?>(null) }
 
     val startDest = resolvedStartDestination
     LaunchedEffect(startDest) {
@@ -172,6 +184,13 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
 
         composable(Routes.MAIN) {
             val sharedHomeViewModel: ExpensesHomeViewModel = hiltViewModel()
+            LaunchedEffect(pendingExpensesFilter) {
+                val pending = pendingExpensesFilter ?: return@LaunchedEffect
+                sharedHomeViewModel.selectMonth(pending.month)
+                sharedHomeViewModel.selectCategory(pending.categoryId)
+                sharedHomeViewModel.updateSearchQuery(pending.searchQuery.orEmpty())
+                pendingExpensesFilter = null
+            }
             val navItemColors = NavigationBarItemDefaults.colors(
                 selectedIconColor = MaterialTheme.colorScheme.primary,
                 selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -265,6 +284,7 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
                             onOpenReviewTab = { selectedMainTab = 2 },
                             onOpenExpensesTab = { selectedMainTab = 1 },
                             onOpenSettingsTab = { selectedMainTab = 3 },
+                            onOpenAnalytics = { navController.navigate(Routes.ANALYTICS) },
                             onSelectCategoryForExpenses = { selectedMainTab = 1 },
                             viewModel = sharedHomeViewModel
                         )
@@ -291,6 +311,17 @@ fun AppNavHost(shellViewModel: AppShellViewModel = hiltViewModel()) {
 
         composable(Routes.MERCHANT_RULES) {
             MerchantRulesScreen(onBack = { navController.popBackStack() })
+        }
+
+        composable(Routes.ANALYTICS) {
+            AnalyticsScreen(
+                onBack = { navController.popBackStack() },
+                onOpenExpensesWithFilter = { month, categoryId, searchQuery ->
+                    pendingExpensesFilter = PendingExpensesFilter(month, categoryId, searchQuery)
+                    selectedMainTab = 1
+                    navController.popBackStack()
+                }
+            )
         }
     }
 }

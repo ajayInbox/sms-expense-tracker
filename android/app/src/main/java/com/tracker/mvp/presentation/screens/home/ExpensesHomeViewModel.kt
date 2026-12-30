@@ -7,6 +7,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
+import com.tracker.mvp.data.local.entity.ExpenseDirection
 import com.tracker.mvp.data.local.entity.LocalCategoryEntity
 import com.tracker.mvp.data.local.entity.LocalExpenseEntity
 import com.tracker.mvp.data.local.prefs.SyncPreferences
@@ -41,6 +42,7 @@ data class DayExpenseGroup(
     val date: LocalDate,
     val totalPaise: Long,
     val creditsPaise: Long = 0L,
+    val transfersPaise: Long = 0L,
     val items: List<LocalExpenseEntity>
 )
 
@@ -60,8 +62,10 @@ data class ExpensesHomeUiState(
     val sourceFilter: SourceFilter = SourceFilter.ALL,
     val totalSpentPaise: Long = 0L,
     val totalCreditsPaise: Long = 0L,
+    val totalTransfersPaise: Long = 0L,
     val unfilteredMonthTotalPaise: Long = 0L,
     val unfilteredMonthCreditsPaise: Long = 0L,
+    val unfilteredMonthTransfersPaise: Long = 0L,
     val previousMonthTotalPaise: Long = 0L,
     val dailySparkline: List<Float> = emptyList(),
     val confirmedCount: Int = 0,
@@ -167,21 +171,25 @@ class ExpensesHomeViewModel @Inject constructor(
             .map { (date, items) ->
                 DayExpenseGroup(
                     date = date,
-                    totalPaise = items.filter { it.direction != "CREDIT" }.sumOf { it.amountPaise },
-                    creditsPaise = items.filter { it.direction == "CREDIT" }.sumOf { it.amountPaise },
+                    totalPaise = items.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.DEBIT }.sumOf { it.amountPaise },
+                    creditsPaise = items.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.CREDIT }.sumOf { it.amountPaise },
+                    transfersPaise = items.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.TRANSFER }.sumOf { it.amountPaise },
                     items = items
                 )
             }
 
-        val currentMonthDebits = currentMonthExpenses.filter { it.direction != "CREDIT" }
-        val currentMonthCredits = currentMonthExpenses.filter { it.direction == "CREDIT" }
-        val prevMonthDebits = prevExpenses.filter { it.direction != "CREDIT" }
-        val filteredDebits = filtered.filter { it.direction != "CREDIT" }
-        val filteredCredits = filtered.filter { it.direction == "CREDIT" }
+        val currentMonthDebits = currentMonthExpenses.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.DEBIT }
+        val currentMonthCredits = currentMonthExpenses.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.CREDIT }
+        val currentMonthTransfers = currentMonthExpenses.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.TRANSFER }
+        val prevMonthDebits = prevExpenses.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.DEBIT }
+        val filteredDebits = filtered.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.DEBIT }
+        val filteredCredits = filtered.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.CREDIT }
+        val filteredTransfers = filtered.filter { ExpenseDirection.normalize(it.direction) == ExpenseDirection.TRANSFER }
 
         val sparkline = buildSparklinePoints(currentMonthDebits, homeMonth.value, zone)
         val currentMonthTotal = currentMonthDebits.sumOf { it.amountPaise }
         val currentMonthCreditsTotal = currentMonthCredits.sumOf { it.amountPaise }
+        val currentMonthTransfersTotal = currentMonthTransfers.sumOf { it.amountPaise }
         val categoryById = categories.associateBy { it.id }
         val breakdown = currentMonthDebits
             .groupBy { it.categoryId }
@@ -206,8 +214,10 @@ class ExpensesHomeViewModel @Inject constructor(
             sourceFilter = srcFilter,
             totalSpentPaise = filteredDebits.sumOf { it.amountPaise },
             totalCreditsPaise = filteredCredits.sumOf { it.amountPaise },
+            totalTransfersPaise = filteredTransfers.sumOf { it.amountPaise },
             unfilteredMonthTotalPaise = currentMonthTotal,
             unfilteredMonthCreditsPaise = currentMonthCreditsTotal,
+            unfilteredMonthTransfersPaise = currentMonthTransfersTotal,
             previousMonthTotalPaise = prevMonthDebits.sumOf { it.amountPaise },
             dailySparkline = sparkline,
             confirmedCount = filtered.size,

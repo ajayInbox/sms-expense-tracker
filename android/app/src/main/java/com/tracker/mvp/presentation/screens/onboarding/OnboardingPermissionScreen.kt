@@ -78,7 +78,7 @@ fun OnboardingPermissionScreen(
             Text("On-Device SMS Privacy", style = MaterialTheme.typography.headlineMedium)
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                "RupeeLedger parses bank alerts directly on your phone.",
+                "SMS Expense Tracker parses bank alerts directly on your phone.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
