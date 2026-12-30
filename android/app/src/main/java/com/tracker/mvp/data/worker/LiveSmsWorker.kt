@@ -60,7 +60,7 @@ class LiveSmsWorker @AssistedInject constructor(
                 postReviewNotification(
                     notificationId = draft.id.hashCode(),
                     title = "$prefix: $formatted at ${draft.merchant}",
-                    body = "Tap to review and confirm in RupeeLedger"
+                    body = "Tap to review and confirm in SMS Expense Tracker"
                 )
             }
             workScheduler.enqueueExpenseSync()
@@ -68,7 +68,7 @@ class LiveSmsWorker @AssistedInject constructor(
             postReviewNotification(
                 notificationId = ("unparsed_${sender}_${timestampMs}").hashCode(),
                 title = "Unrecognized bank SMS from $sender",
-                body = "Tap to log manually or report the SMS format in RupeeLedger"
+                body = "Tap to log manually or report the SMS format in SMS Expense Tracker"
             )
         }
 

@@ -46,7 +46,7 @@ fun SignInScreen(
                 .padding(24.dp),
             verticalArrangement = Arrangement.Center
         ) {
-            Text("RupeeLedger", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
+            Text("SMS Expense Tracker", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 "Private, offline-first SMS expense tracking.",

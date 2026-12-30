@@ -191,13 +191,13 @@ fun SettingsScreen(
 
             // Profile Card
             item {
-                val displayName = uiState.userName.ifBlank { "RupeeLedger User" }
+                val displayName = uiState.userName.ifBlank { "SMS Expense Tracker User" }
                 val initials = displayName
                     .split(" ")
                     .filter { it.isNotBlank() }
                     .take(2)
                     .joinToString("") { it.first().uppercaseChar().toString() }
-                    .ifBlank { "RL" }
+                    .ifBlank { "SE" }
 
                 Surface(
                     shape = RoundedCornerShape(20.dp),
